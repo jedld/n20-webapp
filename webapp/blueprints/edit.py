@@ -17,10 +17,15 @@ from natural20.map_editor import (
     apply_terrain_placement_to_live_map,
     apply_terrain_removal_to_live_map,
     build_edit_overlay,
+    clear_elevation_tile_overrides,
+    create_elevation_region,
+    delete_elevation_region,
     enrich_edit_overlay_with_runtime_uids,
+    elevation_edit_state,
     list_map_annotation_documents,
     move_map_annotation,
     move_map_item,
+    normalize_elevation_region,
     place_map_layer_item,
     place_map_terrain,
     place_npc_in_map,
@@ -28,7 +33,9 @@ from natural20.map_editor import (
     remove_map_annotation,
     remove_map_item,
     save_map_annotation,
+    set_elevation_tile_overrides,
     update_area_annotation_bounds,
+    update_elevation_region,
 )
 from webapp.blueprints.helpers.auth_utils import user_role
 from webapp.blueprints.helpers.map_graph import build_campaign_map_graph
@@ -508,6 +515,195 @@ def edit_annotations_bounds():
     current_game.reload_map_by_name(map_name)
     get_socketio().emit("message", {"type": "refresh_map"})
     return jsonify({"success": True, "map": map_name, "annotation": updated})
+
+
+# ---------------------------------------------------------------------------
+# Elevation authoring (edit mode)
+#
+# Group paint groups (``map.elevation_regions``) and individual per-tile
+# overrides (``map.elevation_overrides``) are separate, separately-managed
+# layers; an individual tile-level setting always prevails over a group-level
+# one (``natural20/utils/elevation.py``, docs/ELEVATION.md).
+# ---------------------------------------------------------------------------
+
+
+def _parse_elevation_squares(data: dict):
+    squares = data.get("squares")
+    if not isinstance(squares, (list, tuple)) or not squares:
+        raise ValueError("squares must be a non-empty list of [x, y] pairs")
+    parsed = []
+    for square in squares:
+        if isinstance(square, dict):
+            x, y = square.get("x"), square.get("y")
+        elif isinstance(square, (list, tuple)) and len(square) >= 2:
+            x, y = square[0], square[1]
+        else:
+            raise ValueError("each square must be [x, y] or {x, y}")
+        try:
+            parsed.append((int(x), int(y)))
+        except (TypeError, ValueError):
+            raise ValueError("square coordinates must be numbers")
+    return parsed
+
+
+@edit_bp.route("/edit/elevation", methods=["GET"])
+def edit_elevation_state():
+    denied = _require_edit_dm()
+    if denied:
+        return denied
+
+    current_game = get_current_game()
+    battle_map = current_game.get_map_for_user(session["username"])
+    map_name = _resolve_edit_map_name(
+        current_game,
+        battle_map,
+        {"map_name": request.args.get("map_name")},
+    )
+    try:
+        state = elevation_edit_state(current_game.game_session, map_name)
+    except (KeyError, FileNotFoundError) as exc:
+        message = exc.args[0] if exc.args else str(exc)
+        return jsonify({"success": False, "error": str(message)}), 404
+    return jsonify({"success": True, "map": map_name, **state})
+
+
+@edit_bp.route("/edit/elevation/region", methods=["POST"])
+def edit_elevation_region():
+    """Group-level elevation: create / update / delete a paint group."""
+    denied = _require_edit_dm()
+    if denied:
+        return denied
+
+    if not request.is_json:
+        return jsonify({"success": False, "error": "Request must be JSON"}), 400
+
+    data = request.get_json() or {}
+    op = str(data.get("op") or "").strip().lower()
+    if op not in ("create", "update", "delete"):
+        return jsonify({"success": False, "error": "op must be create, update or delete"}), 400
+
+    current_game = get_current_game()
+    battle_map = current_game.get_map_for_user(session["username"])
+    map_name = _resolve_edit_map_name(current_game, battle_map, data)
+    target_map = _edit_map_object(current_game, map_name)
+    width, height = target_map.size
+
+    region = data.get("region")
+    if op != "delete":
+        try:
+            normalize_elevation_region(region)
+        except ValueError as exc:
+            return jsonify({"success": False, "error": str(exc)}), 400
+        shape = str((region or {}).get("shape") or "").strip().lower()
+        anchor = {
+            "rect": (region.get("x"), region.get("y")),
+            "rectangle": (region.get("x"), region.get("y")),
+            "box": (region.get("x"), region.get("y")),
+            "circle": (region.get("cx", region.get("x")), region.get("cy", region.get("y"))),
+            "disc": (region.get("cx", region.get("x")), region.get("cy", region.get("y"))),
+        }.get(shape)
+        if anchor is not None:
+            try:
+                ax, ay = int(anchor[0]), int(anchor[1])
+            except (TypeError, ValueError):
+                return jsonify({"success": False, "error": "region anchor must be numeric"}), 400
+            if ax < 0 or ay < 0 or ax >= width or ay >= height:
+                return jsonify(
+                    {"success": False, "error": f"region anchor outside map bounds ({width}x{height})"}
+                ), 400
+    else:
+        try:
+            index = int(data["index"])
+        except (KeyError, TypeError, ValueError):
+            return jsonify({"success": False, "error": "index is required for delete"}), 400
+
+    try:
+        if op == "create":
+            result = create_elevation_region(current_game.game_session, map_name, region)
+            regions = result["regions"]
+        elif op == "update":
+            try:
+                index = int(data["index"])
+            except (KeyError, TypeError, ValueError):
+                return jsonify({"success": False, "error": "index is required for update"}), 400
+            result = update_elevation_region(current_game.game_session, map_name, index, region)
+            regions = result["regions"]
+        else:
+            regions = delete_elevation_region(current_game.game_session, map_name, index)
+            result = {"index": index}
+    except IndexError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except (KeyError, FileNotFoundError) as exc:
+        message = exc.args[0] if exc.args else str(exc)
+        return jsonify({"success": False, "error": str(message)}), 404
+    except OSError as exc:
+        return jsonify({"success": False, "error": f"Failed to write map YAML: {exc}"}), 500
+
+    current_game.reload_map_by_name(map_name)
+    get_socketio().emit("message", {"type": "refresh_map"})
+    return jsonify({"success": True, "map": map_name, "regions": regions, "result": result})
+
+
+@edit_bp.route("/edit/elevation/tiles", methods=["POST"])
+def edit_elevation_tiles():
+    """Individual (per-tile) elevation overrides; they prevail over groups."""
+    denied = _require_edit_dm()
+    if denied:
+        return denied
+
+    if not request.is_json:
+        return jsonify({"success": False, "error": "Request must be JSON"}), 400
+
+    data = request.get_json() or {}
+    op = str(data.get("op") or "").strip().lower()
+    if op not in ("set", "clear", "clear_all"):
+        return jsonify({"success": False, "error": "op must be set, clear or clear_all"}), 400
+
+    current_game = get_current_game()
+    battle_map = current_game.get_map_for_user(session["username"])
+    map_name = _resolve_edit_map_name(current_game, battle_map, data)
+    target_map = _edit_map_object(current_game, map_name)
+    width, height = target_map.size
+
+    try:
+        if op == "clear_all":
+            overrides = clear_elevation_tile_overrides(
+                current_game.game_session, map_name, clear_all=True
+            )
+        else:
+            squares = _parse_elevation_squares(data)
+            for x, y in squares:
+                if x < 0 or y < 0 or x >= width or y >= height:
+                    return jsonify(
+                        {"success": False, "error": f"square ({x}, {y}) outside map bounds ({width}x{height})"}
+                    ), 400
+            if op == "set":
+                if data.get("elevation") is None:
+                    return jsonify({"success": False, "error": "elevation (feet) is required"}), 400
+                try:
+                    elevation_ft = float(data["elevation"])
+                except (TypeError, ValueError):
+                    return jsonify({"success": False, "error": "elevation must be a number"}), 400
+                overrides = set_elevation_tile_overrides(
+                    current_game.game_session, map_name, squares, elevation_ft
+                )
+            else:
+                overrides = clear_elevation_tile_overrides(
+                    current_game.game_session, map_name, squares
+                )
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except (KeyError, FileNotFoundError) as exc:
+        message = exc.args[0] if exc.args else str(exc)
+        return jsonify({"success": False, "error": str(message)}), 404
+    except OSError as exc:
+        return jsonify({"success": False, "error": f"Failed to write map YAML: {exc}"}), 500
+
+    current_game.reload_map_by_name(map_name)
+    get_socketio().emit("message", {"type": "refresh_map"})
+    return jsonify({"success": True, "map": map_name, "overrides": overrides})
 
 
 def _move_live_entity(current_game, target_map, data, x, y):

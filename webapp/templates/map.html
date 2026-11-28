@@ -1,3 +1,43 @@
+{#
+  Elevation edge decorations (per-square terrain elevation, see
+  natural20/utils/elevation.py). Indexed by the 8-bit ring mask order:
+  bit0=N, bit1=NE, bit2=E, bit3=SE, bit4=S, bit5=SW, bit6=W, bit7=NW.
+  Cardinal edges render as inset box-shadows on .elevation-overlay; diagonal
+  edges as radial-gradient corner arcs (background-image).
+#}
+{% set ELEVATION_CONTOUR_SHADOWS = [
+  'inset 0 2px 0 0 rgba(74, 63, 50, 0.30)', '',
+  'inset -2px 0 0 0 rgba(74, 63, 50, 0.30)', '',
+  'inset 0 -2px 0 0 rgba(74, 63, 50, 0.30)', '',
+  'inset 2px 0 0 0 rgba(74, 63, 50, 0.30)', ''
+] %}
+{% set ELEVATION_CONTOUR_CORNERS = [
+  '',
+  'radial-gradient(circle at top right, transparent 0 2px, rgba(74, 63, 50, 0.26) 2px 3px, transparent 3px)',
+  '',
+  'radial-gradient(circle at bottom right, transparent 0 2px, rgba(74, 63, 50, 0.26) 2px 3px, transparent 3px)',
+  '',
+  'radial-gradient(circle at bottom left, transparent 0 2px, rgba(74, 63, 50, 0.26) 2px 3px, transparent 3px)',
+  '',
+  'radial-gradient(circle at top left, transparent 0 2px, rgba(74, 63, 50, 0.26) 2px 3px, transparent 3px)'
+] %}
+{% set ELEVATION_CLIFF_SHADOWS = [
+  'inset 0 3px 0 0 rgba(0, 0, 0, 0.55), inset 0 10px 9px -6px rgba(0, 0, 0, 0.38)', '',
+  'inset -3px 0 0 0 rgba(0, 0, 0, 0.55), inset -10px 0 9px -6px rgba(0, 0, 0, 0.38)', '',
+  'inset 0 -3px 0 0 rgba(0, 0, 0, 0.55), inset 0 -10px 9px -6px rgba(0, 0, 0, 0.38)', '',
+  'inset 3px 0 0 0 rgba(0, 0, 0, 0.55), inset 10px 0 9px -6px rgba(0, 0, 0, 0.38)', ''
+] %}
+{% set ELEVATION_CLIFF_CORNERS = [
+  '',
+  'radial-gradient(circle at top right, transparent 0 3px, rgba(0, 0, 0, 0.50) 3px 5px, rgba(0, 0, 0, 0.14) 5px 10px, transparent 10px)',
+  '',
+  'radial-gradient(circle at bottom right, transparent 0 3px, rgba(0, 0, 0, 0.50) 3px 5px, rgba(0, 0, 0, 0.14) 5px 10px, transparent 10px)',
+  '',
+  'radial-gradient(circle at bottom left, transparent 0 3px, rgba(0, 0, 0, 0.50) 3px 5px, rgba(0, 0, 0, 0.14) 5px 10px, transparent 10px)',
+  '',
+  'radial-gradient(circle at top left, transparent 0 3px, rgba(0, 0, 0, 0.50) 3px 5px, rgba(0, 0, 0, 0.14) 5px 10px, transparent 10px)'
+] %}
+
 <!-- Map identifier for tile optimization -->
 <div class="map-metadata" data-map-name="{{ current_map_name }}"{% if stack_layers %} data-stack-id="{{ stack_layers.id }}"{% if stack_layers.get('composite_mode') %} data-stack-composite="1" data-stack-active-map="{{ stack_layers.get('active_layer_map', current_map_name) }}" data-stack-base-map="{{ stack_layers.layers[0].name if stack_layers.layers else '' }}" data-stack-anchor-x="{{ stack_layers.anchor[0] }}" data-stack-anchor-y="{{ stack_layers.anchor[1] }}"{% endif %}{% endif %} style="display: none;"></div>
 
@@ -61,6 +101,8 @@
              data-difficult="{{ tile['difficult'] }}"
              data-blocked="{{ tile.get('blocked', False) }}"
              data-door="{{ tile.get('door', False) }}"
+             data-elevation="{{ tile.get('elevation_ft', 0) }}"
+             {% if tile.get('ramp') %}data-ramp="True"{% endif %}
              data-conversation-languages="{{ tile['conversation_languages'] }}"
              data-darkvision="{{ tile['has_darkvision'] }}"
              data-darkvision-color="{{ tile.darkvision_color }}"
@@ -228,6 +270,34 @@
           {# --- Brightness overlay --- #}
           <div class="brightness-overlay" style="opacity: {{ tile['opacity'] }};"></div>
 
+          {# --- Elevation contour / cliff edges (8-bit ring mask: N,NE,E,SE,S,SW,W,NW) --- #}
+          {% set elevation_edges = tile.get('elevation_edges') or 0 %}
+          {% if elevation_edges %}
+            {% set cliff_edges = tile.get('cliff_edges') or 0 %}
+            {% set edge_marks = namespace(shadows=[], corners=[]) %}
+            {% for bit in range(8) %}
+              {% if (elevation_edges // (2 ** bit)) % 2 == 1 %}
+                {% if (cliff_edges // (2 ** bit)) % 2 == 1 %}
+                  {% if ELEVATION_CLIFF_SHADOWS[bit] %}{% set edge_marks.shadows = edge_marks.shadows + [ELEVATION_CLIFF_SHADOWS[bit]] %}{% endif %}
+                  {% if ELEVATION_CLIFF_CORNERS[bit] %}{% set edge_marks.corners = edge_marks.corners + [ELEVATION_CLIFF_CORNERS[bit]] %}{% endif %}
+                {% else %}
+                  {% if ELEVATION_CONTOUR_SHADOWS[bit] %}{% set edge_marks.shadows = edge_marks.shadows + [ELEVATION_CONTOUR_SHADOWS[bit]] %}{% endif %}
+                  {% if ELEVATION_CONTOUR_CORNERS[bit] %}{% set edge_marks.corners = edge_marks.corners + [ELEVATION_CONTOUR_CORNERS[bit]] %}{% endif %}
+                {% endif %}
+              {% endif %}
+            {% endfor %}
+            <div class="elevation-overlay" aria-hidden="true"
+                 style="{% if edge_marks.shadows %}box-shadow: {{ edge_marks.shadows|join(', ') }};{% endif %}{% if edge_marks.corners %}background-image: {{ edge_marks.corners|join(', ') }};{% endif %}"></div>
+          {% endif %}
+          {% if tile.get('elevation_ft') and elevation_edges %}
+            {# Anchor the badge to the side where the elevation change is. #}
+            {% set elev_dir = namespace(v='') %}
+            {% for bit, name in [(1, 'n'), (4, 'e'), (16, 's'), (64, 'w'), (2, 'ne'), (8, 'se'), (32, 'sw'), (128, 'nw')] %}
+              {% if not elev_dir.v and (elevation_edges // bit) % 2 == 1 %}{% set elev_dir.v = name %}{% endif %}
+            {% endfor %}
+            <div class="elevation-badge{% if elev_dir.v %} elev-{{ elev_dir.v }}{% endif %}" title="Elevation {{ '%g'|format(tile['elevation_ft']) }} ft">{% if tile['elevation_ft'] > 0 %}+{% endif %}{{ '%g'|format(tile['elevation_ft']) }} ft</div>
+          {% endif %}
+
           {% if tile['objects'] %}
             {% for obj in tile['objects'] %}
               {% if pov_entity and obj.get('quick_interact') %}
@@ -325,7 +395,7 @@
             {% if entity_size == 'large' %}
               {% set multiplier = 2 %}
             {% endif %}
-            <div class="entity{% if tile.get('stack_overlay_entity') %} stack-overlay-entity{% endif %}{% if tile.get('grappled') %} is-grappled{% endif %}" data-id="{{ tile.id }}" data-label="{{ tile['label']|default('')|e }}" data-token-squares="{{ multiplier }}"{% if tile.get('grappled_by') %} data-grappled-by='{{ tile.grappled_by|tojson }}'{% endif %}{% if tile.get('grappling') %} data-grappling='{{ tile.grappling|tojson }}'{% endif %}>
+            <div class="entity{% if tile.get('stack_overlay_entity') %} stack-overlay-entity{% endif %}{% if tile.get('grappled') %} is-grappled{% endif %}{% if tile.get('is_flying') %} is-flying{% endif %}" data-id="{{ tile.id }}" data-label="{{ tile['label']|default('')|e }}" data-token-squares="{{ multiplier }}"{% if tile.get('is_flying') %} data-flying="1" data-altitude-ft="{{ tile.get('altitude_ft')|default(0)|int }}"{% endif %}{% if tile.get('grappled_by') %} data-grappled-by='{{ tile.grappled_by|tojson }}'{% endif %}{% if tile.get('grappling') %} data-grappling='{{ tile.grappling|tojson }}'{% endif %}>
               {% set image_size_px = tile_size_px * multiplier %}
               
 
@@ -358,6 +428,26 @@
               {% endif %}
               {% if tile.get('stack_elevation_ft') is not none %}
                 <div class="stack-elevation-badge" title="On upper floor">{{ tile.stack_elevation_ft|int }} ft</div>
+              {% endif %}
+              {# Hover altitude (docs/ELEVATION.md): a badge on every
+                 hovering token, and a compact altitude stepper on the
+                 POV flyer's token (up/down costs 1 ft movement per ft). #}
+              {% if tile.get('is_flying') %}
+                <div class="altitude-badge{% if not tile.get('altitude_ft') %} is-grounded{% endif %}"
+                     title="Hovering {{ tile.get('altitude_ft')|default(0)|int }} ft above this square">
+                  &#9650; {{ tile.get('altitude_ft')|default(0)|int }} ft
+                </div>
+              {% endif %}
+              {% if pov_entity and tile.id and tile.id == pov_entity.entity_uid and tile.get('is_flying') %}
+                <div class="altitude-stepper" data-altitude-ft="{{ tile.get('altitude_ft')|default(0)|int }}"
+                     title="Fly higher or lower (1 ft movement per ft)">
+                  <button type="button" class="altitude-step-btn" data-delta="-10" title="Descend 10 ft">&#9660;10</button>
+                  <button type="button" class="altitude-step-btn" data-delta="-5" title="Descend 5 ft">&#9660;</button>
+                  <span class="altitude-stepper-value">{{ tile.get('altitude_ft')|default(0)|int }} ft</span>
+                  <button type="button" class="altitude-step-btn" data-delta="5" title="Climb 5 ft">&#9650;</button>
+                  <button type="button" class="altitude-step-btn" data-delta="10" title="Climb 10 ft">&#9650;10</button>
+                  <button type="button" class="altitude-step-btn altitude-land" data-delta="land" title="Land">Land</button>
+                </div>
               {% endif %}
               {% include '_grapple_token_badge.html' %}
               {% include '_death_save_overlay.html' %}

@@ -332,7 +332,16 @@ function tryBuildLocalPathCostMapFromTiles() {
   }
   const ent = document.body.getAttribute('data-pov-entity');
   const prone = document.body.getAttribute('data-pov-prone') === 'true';
-  const flying = document.body.getAttribute('data-pov-flying') === 'true';
+  // Keep data-pov-flying in sync with the rendered POV token: flyer tokens
+  // carry data-flying (map.html), and hover altitude changes re-render it.
+  // Flying bypasses elevation edges in the local A* mirror (docs/ELEVATION.md).
+  let flying = document.body.getAttribute('data-pov-flying') === 'true';
+  if (ent) {
+    flying = $('.entity[data-flying]').filter(function () {
+      return String($(this).data('id')) === String(ent);
+    }).length > 0;
+    document.body.setAttribute('data-pov-flying', flying ? 'true' : 'false');
+  }
   localPathCostMap = PathComputeModule.PathfindingCostMap.fromTiles(tiles, {
     entity: { prone, flying },
     feet_per_grid: 5,
@@ -377,20 +386,43 @@ function computeLocalPathResponse(from, to, accumulatedPath) {
   }
   const cm = localPathCostMap;
   const feetPer = cm.feetPerGrid || 5;
-  const terrain_info = path.map(([x, y]) => ({
-    x,
-    y,
-    difficult: !!cm.difficult[cm._idx(x, y)],
-  }));
+  const hasElevation = !!(cm.elevation && cm.elevation.length);
+  const stepFt = cm.elevationStepFt || 0.5 * 3.28084;
+  const terrain_info = path.map(([x, y], i) => {
+    const info = {
+      x,
+      y,
+      difficult: !!cm.difficult[cm._idx(x, y)],
+    };
+    // Mirror the server /path terrain_info elevation keys (climb/step edges).
+    if (hasElevation && i > 0) {
+      const p = path[i - 1];
+      const d = cm.elevation[cm._idx(x, y)] - cm.elevation[cm._idx(p[0], p[1])];
+      if (Math.abs(d) > 0.01) {
+        info.elevation_ft = Math.round(d * 100) / 100;
+        if (Math.abs(d) > stepFt) {
+          info.elevation = 'climb';
+          info.climb_cost_grids = Math.round(pc._elevationClimbCost(p, x, y) * 1000) / 1000;
+        } else {
+          info.elevation = 'step';
+        }
+      }
+    }
+    return info;
+  });
   // Path cost accounting must use integer GRID units to match server
   // Movement.to_dict() and processMovementData's
   // `(original_budget - budget) * 5` display math. Do not use
   // `_baseMoveCost(..., src)` — that adds a 0.1 diagonal A* nudge which
-  // leaks into the "XXft" label as trailing decimals.
+  // leaks into the "XXft" label as trailing decimals. Elevation climb cost
+  // is added separately (it is a real movement cost, not a nudged heuristic).
   let spentGrids = 0;
+  let climbGrids = 0;
   for (let i = 1; i < path.length; i++) {
     spentGrids += Math.floor(pc._baseMoveCost(path[i][0], path[i][1]));
+    climbGrids += pc._elevationClimbCost(path[i - 1], path[i][0], path[i][1]);
   }
+  spentGrids += Math.floor(climbGrids);
   let originalBudgetGrids;
   let remainingBudgetGrids;
   if (localPathMovementBudget == null) {
@@ -401,7 +433,7 @@ function computeLocalPathResponse(from, to, accumulatedPath) {
     originalBudgetGrids = Math.round(Number(localPathMovementBudget) / feetPer);
     remainingBudgetGrids = originalBudgetGrids - spentGrids;
   }
-  return {
+  const response = {
     path,
     cost: {
       budget: remainingBudgetGrids,
@@ -411,6 +443,13 @@ function computeLocalPathResponse(from, to, accumulatedPath) {
     terrain_info,
     can_move: true,
   };
+  if (hasElevation) {
+    const tIdx = cm._idx(to.x, to.y);
+    if (tIdx >= 0 && tIdx < cm.elevation.length) {
+      response.destination_elevation_ft = cm.elevation[tIdx];
+    }
+  }
+  return response;
 }
 let currentPathXhr = null;     // in-flight /path jqXHR, aborted on new hover
 let lastHoverCoords = null;    // last (x,y) processed by movement-mode hover
@@ -1563,6 +1602,33 @@ function movementPathDrawOptions(data) {
     opts.basePath = data.stack_descent.base_path;
   }
   return opts;
+}
+
+// Elevation summary for the movement hover tooltip (from /path terrain_info
+// entries and destination_elevation_* keys; see webapp /path route).
+function movementElevationNoteHtml(data) {
+  const info = data && data.terrain_info;
+  let climbs = 0;
+  if (Array.isArray(info)) {
+    info.forEach((t) => {
+      if (t && t.elevation === 'climb') {
+        climbs += 1;
+      }
+    });
+  }
+  const parts = [];
+  if (climbs > 0) {
+    parts.push(climbs === 1 ? 'Climb (\u00d72 movement)' : climbs + ' climb steps (\u00d72 movement)');
+  }
+  const elevFt = data ? data.destination_elevation_ft : null;
+  if (typeof elevFt === 'number' && Math.abs(elevFt) > 0.01) {
+    const feet = (elevFt > 0 ? '+' : '') + (Math.round(elevFt * 10) / 10) + ' ft';
+    parts.push(elevFt > 0 ? feet + ' up' : feet + ' pit');
+  }
+  if (!parts.length) {
+    return '';
+  }
+  return '<p style="color:#8a6d3b;font-weight:bold;">' + parts.join(' \u00b7 ') + '</p>';
 }
 
 function setActionBarInstructions(message) {
@@ -8415,6 +8481,9 @@ $(document).ready(() => {
                 globalCtx.stroke();
               }
             }
+            if (data.elevation_blocked) {
+              $("#coords-box").append('<p style="color:#c0392b;font-weight:bold;">Cliff — cannot climb</p>');
+            }
             return;
           }
           if (data.path) {
@@ -8451,6 +8520,11 @@ $(document).ready(() => {
             if (data.stack_descent && data.stack_descent.label) {
               const warn = `<p style="color:#cc5500;font-weight:bold;">${data.stack_descent.label}</p>`;
               $("#coords-box").append(warn);
+            }
+
+            const elevationNote = movementElevationNoteHtml(data);
+            if (elevationNote) {
+              $("#coords-box").append(elevationNote);
             }
 
             // If in jump mode, draw a curved green segment preview and enforce jump range limit
@@ -8585,6 +8659,45 @@ $(document).ready(() => {
         addToInitiative($btn, battleEntityList);
       }
     });
+  });
+
+  // Hover altitude stepper on flying POV tokens (docs/ELEVATION.md):
+  // +/- 5 or 10 ft (one/two grid squares) or Land. Costs 1 ft of movement
+  // per ft; the engine clamps to the movement left, and the map refresh
+  // re-renders the stepper at the altitude actually reached.
+  $(document).on("click", ".altitude-stepper .altitude-step-btn", function (event) {
+    event.stopPropagation();
+    const $btn = $(this);
+    const $stepper = $btn.closest(".altitude-stepper");
+    const $entity = $btn.closest(".entity");
+    const uid = String(($entity && $entity.data("id")) || "");
+    if (!uid) {
+      return;
+    }
+    const current = parseFloat($stepper.attr("data-altitude-ft") || "0") || 0;
+    const delta = $btn.hasClass("altitude-land")
+      ? -current
+      : (parseFloat($btn.attr("data-delta") || "0") || 0);
+    const target = Math.max(0, current + delta);
+    if (target === current) {
+      return;
+    }
+    $stepper.addClass("is-busy");
+    ajaxPost(
+      "/action",
+      {
+        id: uid,
+        action: "FlyAltitudeAction",
+        opts: { action_type: "fly_altitude", source: uid, altitude_ft: target },
+      },
+      (data) => {
+        $stepper.removeClass("is-busy");
+        if (data && data.status === "error" && typeof Utils !== "undefined" && Utils.showToast) {
+          Utils.showToast(data.message || "Cannot change altitude.");
+        }
+      },
+      true,
+    );
   });
 
   // Cancel ongoing interactions on Escape.

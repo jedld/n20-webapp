@@ -651,7 +651,11 @@ export function addFixture(root, obj, mats, cellSize, opts = {}) {
   if (!kind) return null;
   const c = cellCenter(obj.x, obj.y, cellSize);
   const group = new THREE.Group();
-  group.position.set(c.x, 0, c.z);
+  // sit the fixture on the cell's elevation surface (0 on flat maps)
+  const surfaceY = typeof opts.elevationAt === 'function'
+    ? (Number(opts.elevationAt(obj.x, obj.y)) || 0)
+    : 0;
+  group.position.set(c.x, surfaceY, c.z);
   const geometry = opts.geometry;
   const edge = obj.edge || nearestWallEdge(obj.x, obj.y, geometry);
   const feetPerGrid = opts.feetPerGrid;
@@ -670,7 +674,9 @@ export function addFixture(root, obj, mats, cellSize, opts = {}) {
   } else if (kind === 'thorns') {
     addThorns(group, obj);
   } else if (kind === 'lava') {
-    addLava(group, obj);
+    // When the animated lava layer renders the surface (MapScene passes
+    // lavaLayered), the fixture only contributes its glow light.
+    if (!opts.lavaLayered) addLava(group, obj);
     lightY = 0.12;
   } else if (kind === 'cover') {
     const tall = obj.cover === 'three_quarter' || obj.cover === 'total';

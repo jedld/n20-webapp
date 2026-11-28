@@ -57,6 +57,27 @@ export function distanceFogRange(size, illumination) {
   return { near, far };
 }
 
+/** Convert a height in FEET to world units (1 CELL_SIZE == feetPerGrid ft). */
+export function feetToWorld(ft, feetPerGrid = 5, cellSize = CELL_SIZE) {
+  const fpg = Number(feetPerGrid) > 0 ? Number(feetPerGrid) : 5;
+  const size = Number(cellSize) > 0 ? Number(cellSize) : CELL_SIZE;
+  const feet = Number(ft);
+  if (!Number.isFinite(feet)) return 0;
+  return (feet / fpg) * size;
+}
+
+/** Row-major elevation array lookup (feet); 0 when missing / out of bounds. */
+function elevationFeetAt(elevation, width, x, y) {
+  if (!Array.isArray(elevation) || !elevation.length || !width) return 0;
+  const xi = Number(x);
+  const yi = Number(y);
+  if (!(xi >= 0) || !(yi >= 0)) return 0;
+  const idx = yi * width + xi;
+  if (idx >= elevation.length) return 0;
+  const ft = Number(elevation[idx]);
+  return Number.isFinite(ft) ? ft : 0;
+}
+
 export function cellCenter(x, y, cellSize = CELL_SIZE) {
   return {
     x: (Number(x) + 0.5) * cellSize,
@@ -91,12 +112,23 @@ export function floorPlane(size, cellSize = CELL_SIZE) {
   };
 }
 
-export function solidWallBoxes(solidWalls, { cellSize = CELL_SIZE, wallHeight = WALL_HEIGHT } = {}) {
+/**
+ * Solid wall boxes. Optional `elevationAt(x, y)` returns a world-Y surface
+ * offset (feet elevation already converted to world units) so walls on
+ * elevated ground rise from their cell's surface.
+ */
+export function solidWallBoxes(solidWalls, {
+  cellSize = CELL_SIZE,
+  wallHeight = WALL_HEIGHT,
+  elevationAt = null,
+} = {}) {
+  const elev = typeof elevationAt === 'function' ? elevationAt : () => 0;
   return (solidWalls || []).map(([x, y]) => {
     const c = cellCenter(x, y, cellSize);
+    const surface = Number(elev(x, y)) || 0;
     return {
       x: c.x,
-      y: wallHeight / 2,
+      y: surface + wallHeight / 2,
       z: c.z,
       width: cellSize * 0.98,
       height: wallHeight,
@@ -123,15 +155,23 @@ function edgeBox(x, y, edge, { cellSize, wallHeight, thickness }) {
   return { x: (x + 1) * cellSize, y: h / 2, z: c.z, width: t, height: h, depth: cellSize, edge };
 }
 
+/**
+ * Edge wall boxes. Optional `elevationAt(x, y)` raises each box by the
+ * surface height of the cell that owns the wall.
+ */
 export function edgeWallBoxes(edgeWalls, opts = {}) {
   const cellSize = opts.cellSize ?? CELL_SIZE;
   const wallHeight = opts.wallHeight ?? WALL_HEIGHT;
   const thickness = opts.thickness ?? THIN_WALL_THICKNESS;
+  const elev = typeof opts.elevationAt === 'function' ? opts.elevationAt : () => 0;
   const boxes = [];
   for (const wall of edgeWalls || []) {
+    const surface = Number(elev(wall.x, wall.y)) || 0;
     for (const edge of wall.edges || []) {
+      const box = edgeBox(wall.x, wall.y, edge, { cellSize, wallHeight, thickness });
       boxes.push({
-        ...edgeBox(wall.x, wall.y, edge, { cellSize, wallHeight, thickness }),
+        ...box,
+        y: box.y + surface,
         gridX: wall.x,
         gridY: wall.y,
       });
@@ -915,12 +955,28 @@ export function waterSurfaceBoxes(cells, { cellSize = CELL_SIZE } = {}) {
  * Open trapdoors / sprung pits omit the quad (a hole mesh fills the cell).
  * UVs match PlaneGeometry + rotateX(-PI/2) + TextureLoader flipY
  * (grid y=0 is the top of the image, v=1).
+ *
+ * Elevation (opts): pass `elevation` (row-major feet array from
+ * /map_state `geometry.elevation`), `feetPerGrid` and optionally
+ * `rampCells`. Each cell's quad rises to its square's surface height
+ * (water stays WATER_DEPTH below its OWN elevation). Ramp/stair cells
+ * become a sloped surface: the edge shared with their lowest neighbour
+ * sits at that neighbour's height, the opposite edge at the ramp's own
+ * height. The background-texture UVs never change with elevation.
+ * Without `elevation` the output is identical to the flat behavior.
  */
-export function floorQuads(size, waterCells, cellSize = CELL_SIZE, holeCells = []) {
+export function floorQuads(size, waterCells, cellSize = CELL_SIZE, holeCells = [], opts = {}) {
   const width = Number(size?.[0]) || 0;
   const height = Number(size?.[1]) || 0;
   const water = waterCellSet(waterCells);
   const holes = waterCellSet(holeCells);
+  const hasElevation = Array.isArray(opts.elevation) && opts.elevation.length > 0;
+  const feetPerGrid = opts.feetPerGrid;
+  const ramps = hasElevation ? waterCellSet(opts.rampCells || []) : null;
+  // Cell surface height in world units (water bed offset handled per cell).
+  const surfaceWorld = (x, y) => feetToWorld(
+    elevationFeetAt(opts.elevation, width, x, y), feetPerGrid, cellSize,
+  );
   const positions = [];
   const uvs = [];
   const normals = [];
@@ -933,14 +989,55 @@ export function floorQuads(size, waterCells, cellSize = CELL_SIZE, holeCells = [
       const x1 = (x + 1) * cellSize;
       const z0 = y * cellSize;
       const z1 = (y + 1) * cellSize;
-      const y0 = water.has(waterCellKey(x, y)) ? -WATER_DEPTH : 0;
+      const key = waterCellKey(x, y);
+      const own = surfaceWorld(x, y) - (water.has(key) ? WATER_DEPTH : 0);
+      // Corner heights: NW (x0,z0), NE (x1,z0), SE (x1,z1), SW (x0,z1).
+      let hNw = own;
+      let hNe = own;
+      let hSe = own;
+      let hSw = own;
+      if (ramps && ramps.has(key)) {
+        // Sloped surface toward the lowest in-bounds cardinal neighbour.
+        const dirs = [[0, -1], [0, 1], [-1, 0], [1, 0]].filter(
+          ([dx, dy]) => x + dx >= 0 && y + dy >= 0 && x + dx < width && y + dy < height,
+        );
+        let lowH = own;
+        for (const [dx, dy] of dirs) {
+          const e = surfaceWorld(x + dx, y + dy);
+          if (e < lowH - 1e-9) lowH = e;
+        }
+        if (lowH < own - 1e-9 && dirs.length) {
+          // Pick the neighbour direction that reaches the low edge; on a
+          // tie prefer the first cardinal found (n, s, w, e order).
+          let down = null;
+          for (const [dx, dy] of dirs) {
+            if (surfaceWorld(x + dx, y + dy) <= lowH + 1e-9) { down = [dx, dy]; break; }
+          }
+          if (down[1] === -1) { hNw = lowH; hNe = lowH; }
+          else if (down[1] === 1) { hSw = lowH; hSe = lowH; }
+          else if (down[0] === -1) { hNw = lowH; hSw = lowH; }
+          else { hNe = lowH; hSe = lowH; }
+        }
+      }
       const u0 = width ? x / width : 0;
       const u1 = width ? (x + 1) / width : 1;
       const v0 = height ? 1 - y / height : 1;
       const v1 = height ? 1 - (y + 1) / height : 0;
-      positions.push(x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1);
+      positions.push(x0, hNw, z0, x1, hNe, z0, x1, hSe, z1, x0, hSw, z1);
       uvs.push(u0, v0, u1, v0, u1, v1, u0, v1);
-      normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+      if (hNw === hNe && hNe === hSe && hSe === hSw) {
+        normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+      } else {
+        // Plane normal from the corner heights: cross(dz_vec, dx_vec).
+        const dzh = (hSw - hNw + (hSe - hNe)) / 2;
+        const dxh = (hNe - hNw + (hSe - hSw)) / 2;
+        const n = [-cellSize * dxh, cellSize * cellSize, -cellSize * dzh];
+        const len = Math.hypot(n[0], n[1], n[2]) || 1;
+        const nx = n[0] / len;
+        const ny = n[1] / len;
+        const nz = n[2] / len;
+        normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz);
+      }
       indices.push(vert, vert + 3, vert + 2, vert, vert + 2, vert + 1);
       vert += 4;
     }
@@ -954,6 +1051,100 @@ export function floorQuads(size, waterCells, cellSize = CELL_SIZE, holeCells = [
     width: width * cellSize,
     depth: height * cellSize,
   };
+}
+
+/**
+ * Vertical cliff faces between adjacent cells whose surface heights differ
+ * by more than `elevationStepFt` (feet; differences up to it count as a
+ * single step and get no wall). One face spans the height difference on the
+ * shared edge, from the lower cell's surface up to the higher cell's.
+ * Skips edges beside solid-wall cells (their wall boxes already fill the
+ * cell) and beside ramp/stair cells (`rampCells`: the sloped floor already
+ * bridges that edge). Pits are just negative elevations — the same faces
+ * wall them in. Returns positions/normals/uvs/indices (UVs are world-unit
+ * so the repeating stone albedo tiles like the wall boxes).
+ */
+export function cliffFaceQuads(size, elevation, opts = {}) {
+  const width = Number(size?.[0]) || 0;
+  const height = Number(size?.[1]) || 0;
+  const cellSize = Number(opts.cellSize) > 0 ? Number(opts.cellSize) : CELL_SIZE;
+  const feetPerGrid = opts.feetPerGrid;
+  const rawStep = Number(opts.elevationStepFt);
+  const stepFt = Number.isFinite(rawStep) ? Math.max(0, rawStep) : 1.6;
+  const ramps = waterCellSet(opts.rampCells || []);
+  const solids = waterCellSet(opts.solidCells || []);
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+  const indices = [];
+  const empty = { positions, normals, uvs, indices, faceCount: 0 };
+  if (!Array.isArray(elevation) || !elevation.length || !width || !height) return empty;
+  const ftAt = (x, y) => elevationFeetAt(elevation, width, x, y);
+  const yAt = (x, y) => feetToWorld(ftAt(x, y), feetPerGrid, cellSize);
+  let vert = 0;
+  const pushFace = (corners, normal) => {
+    // corners: 4 world points ordered around the quad; the base winding
+    // (0,3,2 / 0,2,1) yields a specific geometric normal — flip it when
+    // that points away from the desired facing direction.
+    const a = corners[3].map((v, i) => v - corners[0][i]);
+    const b = corners[2].map((v, i) => v - corners[0][i]);
+    const gx = a[1] * b[2] - a[2] * b[1];
+    const gy = a[2] * b[0] - a[0] * b[2];
+    const gz = a[0] * b[1] - a[1] * b[0];
+    const flip = (gx * normal[0] + gy * normal[1] + gz * normal[2]) < 0;
+    for (const p of corners) positions.push(p[0], p[1], p[2]);
+    for (let i = 0; i < 4; i += 1) normals.push(normal[0], normal[1], normal[2]);
+    indices.push(
+      ...(flip
+        ? [vert, vert + 2, vert + 1, vert, vert + 1, vert + 3]
+        : [vert, vert + 3, vert + 2, vert, vert + 2, vert + 1]),
+    );
+    vert += 4;
+  };
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const here = waterCellKey(x, y);
+      if (ramps.has(here) || solids.has(here)) continue;
+      for (const [nx, ny, axis] of [[x + 1, y, 'x'], [x, y + 1, 'z']]) {
+        if (nx >= width || ny >= height) continue;
+        const there = waterCellKey(nx, ny);
+        if (ramps.has(there) || solids.has(there)) continue;
+        const dFt = ftAt(x, y) - ftAt(nx, ny);
+        if (Math.abs(dFt) <= stepFt) continue;
+        const yLo = Math.min(yAt(x, y), yAt(nx, ny));
+        const yHi = Math.max(yAt(x, y), yAt(nx, ny));
+        if (yHi - yLo <= 1e-6) continue;
+        // The face is the higher cell's wall; it faces the lower cell.
+        const higherHere = dFt > 0;
+        if (axis === 'x') {
+          const xe = (x + 1) * cellSize;
+          const normal = higherHere ? [1, 0, 0] : [-1, 0, 0];
+          pushFace([
+            [xe, yLo, y * cellSize],
+            [xe, yLo, (y + 1) * cellSize],
+            [xe, yHi, (y + 1) * cellSize],
+            [xe, yHi, y * cellSize],
+          ], normal);
+          for (let i = 0; i < 4; i += 1) {
+            uvs.push((y + (i === 1 || i === 2 ? 1 : 0)) * cellSize, i < 2 ? yLo : yHi);
+          }
+        } else {
+          const ze = (y + 1) * cellSize;
+          const normal = higherHere ? [0, 0, 1] : [0, 0, -1];
+          pushFace([
+            [x * cellSize, yLo, ze],
+            [(x + 1) * cellSize, yLo, ze],
+            [(x + 1) * cellSize, yHi, ze],
+            [x * cellSize, yHi, ze],
+          ], normal);
+          for (let i = 0; i < 4; i += 1) {
+            uvs.push((x + (i === 1 || i === 2 ? 1 : 0)) * cellSize, i < 2 ? yLo : yHi);
+          }
+        }
+      }
+    }
+  }
+  return { positions, normals, uvs, indices, faceCount: vert / 4 };
 }
 
 /** Cells whose battlemap floor should be omitted (open hatch or sprung pit). */

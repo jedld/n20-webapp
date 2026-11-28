@@ -262,7 +262,7 @@
                     <span class="dnd-stat-value">{{ entity.speed() }} ft.</span>
                     <span class="dnd-stat-label">Speed</span>
                     {% if entity.properties.get('speed_fly') %}
-                    <span style="font-size: 11px; color: #6b4423;">Fly {{ entity.properties.get('speed_fly') }} ft.</span>
+                    <span style="font-size: 11px; color: #6b4423;">Fly {{ entity.properties.get('speed_fly') }} ft.{% if entity.properties.get('hover') %} (hover){% endif %}</span>
                     {% endif %}
                 </div>
             </div>

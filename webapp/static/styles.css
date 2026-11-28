@@ -264,6 +264,7 @@ button.vtt-menu-item:focus {
 }
 
 .map-chrome-dock .map-annotations-panel,
+.map-chrome-dock .map-elevation-panel,
 .map-chrome-dock .dm-notes-panel,
 .map-chrome-dock .local-conversation-panel.minimized {
   position: relative;
@@ -277,6 +278,7 @@ button.vtt-menu-item:focus {
 }
 
 .map-chrome-dock .map-annotations-panel.is-collapsed,
+.map-chrome-dock .map-elevation-panel.is-collapsed,
 .map-chrome-dock .dm-notes-panel.is-collapsed {
   width: auto;
   min-width: 148px;
@@ -1939,6 +1941,60 @@ body.aoe-point-targeting .tile .brightness-overlay {
   background-color: black;
   pointer-events: none;
 }
+
+/* Per-square terrain elevation (see natural20/utils/elevation.py).
+   Contour/cliff boundary lines are drawn as inset box-shadows and corner
+   gradient arcs on this overlay (values computed in map.html); keep them
+   subtle so the background map image stays readable. */
+.elevation-overlay {
+  position: absolute;
+  z-index: 5;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* Ramp/stairs squares: thin dashed inner outline marker. */
+.tile[data-ramp="True"]::after {
+  content: '';
+  position: absolute;
+  z-index: 5;
+  top: 3px;
+  left: 3px;
+  right: 3px;
+  bottom: 3px;
+  border: 1px dashed rgba(90, 75, 55, 0.5);
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+/* Small meter label in the tile's top-right corner (non-zero elevation only). */
+.elevation-badge {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  z-index: 6;
+  font-size: 9px;
+  line-height: 1;
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: rgba(250, 246, 238, 0.72);
+  color: #5a4a38;
+  pointer-events: none;
+}
+
+/* Anchor the elevation badge to the edge of the square where the
+   elevation change is (classes from map.html's edge mask). */
+.elevation-badge.elev-n { top: 2px; right: auto; left: 50%; transform: translateX(-50%); }
+.elevation-badge.elev-s { top: auto; bottom: 2px; right: auto; left: 50%; transform: translateX(-50%); }
+.elevation-badge.elev-e { top: 50%; right: 3px; transform: translateY(-50%); }
+.elevation-badge.elev-w { top: 50%; right: auto; left: 3px; transform: translateY(-50%); }
+.elevation-badge.elev-ne { top: 2px; right: 3px; }
+.elevation-badge.elev-nw { top: 2px; right: auto; left: 3px; }
+.elevation-badge.elev-se { top: auto; bottom: 2px; right: 3px; }
+.elevation-badge.elev-sw { top: auto; bottom: 2px; right: auto; left: 3px; }
 
 /* Special Styles for bonus action equivalents */
 
@@ -5034,6 +5090,77 @@ body.dialog-manual-mode-active #dialogChatInput::placeholder {
   position: relative;
   width: 100%;
   height: 100%;
+}
+
+/* Hover altitude (docs/ELEVATION.md): badge on hovering tokens and a
+   compact stepper docked under the POV flyer's token. */
+.altitude-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  z-index: 5;
+  font-size: 9px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 3px;
+  background: rgba(24, 44, 74, 0.85);
+  color: #cfe4ff;
+  pointer-events: none;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.6);
+}
+
+.altitude-badge.is-grounded {
+  opacity: 0.55;
+}
+
+.altitude-stepper {
+  position: absolute;
+  left: 50%;
+  bottom: -18px;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 3px;
+  border-radius: 6px;
+  background: rgba(20, 26, 38, 0.88);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  white-space: nowrap;
+}
+
+.altitude-stepper .altitude-step-btn {
+  min-width: 20px;
+  height: 16px;
+  padding: 0 3px;
+  border: none;
+  border-radius: 4px;
+  background: #2c3e57;
+  color: #cfe4ff;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.altitude-stepper .altitude-step-btn:hover {
+  background: #3d557a;
+}
+
+.altitude-stepper .altitude-step-btn.altitude-land {
+  font-size: 9px;
+  color: #ffd9a0;
+}
+
+.altitude-stepper .altitude-stepper-value {
+  min-width: 34px;
+  text-align: center;
+  color: #cfe4ff;
+  font-size: 9px;
+}
+
+.altitude-stepper.is-busy {
+  opacity: 0.5;
+  pointer-events: none;
 }
 
 /* Ghost Token Styles */

@@ -117,7 +117,11 @@ def format_speed_line(entity) -> str:
     ):
         value = props.get(key)
         if value:
-            parts.append(f'{label} {value} ft.')
+            # SRD writes a hovering flyer's speed as "fly 50 ft. (hover)";
+            # the engine's ``hover: true`` key is what keeps the creature in
+            # the air when it is knocked prone (docs/CAMPAIGN_BUILDING.md).
+            hover = ' (hover)' if key == 'speed_fly' and props.get('hover') else ''
+            parts.append(f'{label} {value} ft.{hover}')
     return ', '.join(parts) if parts else '—'
 
 

@@ -1,5 +1,7 @@
 /** Token sprite helpers for the 3D VTT. */
 
+import { feetToWorld } from '../geometry.js';
+
 export const FLY_HEIGHT = 0.78;
 export const FLY_BOB = 0.055;
 export const PRONE_LIFT = 0.035;
@@ -19,11 +21,21 @@ export function isFlyingPose(entity = {}) {
   return Boolean(entity.flying) && !isPronePose(entity);
 }
 
-/** Standing disc / hover height for the token group. */
-export function tokenBaseY(entity = {}, { stairY = 0 } = {}) {
+/**
+ * Standing disc / hover height for the token group.
+ *
+ * Flyers hover at their actual hover altitude (`entity.altitude_ft` feet
+ * above the cell floor, docs/ELEVATION.md), with a minimum clearance so a
+ * just-born flyer still reads as hovering; altitude converts to world units
+ * through the map's feet-per-grid scale.
+ */
+export function tokenBaseY(entity = {}, { stairY = 0, cellSize, feetPerGrid = 5 } = {}) {
   const lift = Number(stairY);
   const surface = Number.isFinite(lift) ? lift : 0;
-  return (isFlyingPose(entity) ? FLY_HEIGHT : 0) + surface;
+  if (!isFlyingPose(entity)) return surface;
+  const altFt = Number(entity.altitude_ft) || 0;
+  const altY = altFt > 0 ? feetToWorld(altFt, feetPerGrid, cellSize) : 0;
+  return Math.max(FLY_HEIGHT, altY) + surface;
 }
 
 export function tokenBillboardHeight(entity = {}, size = 1) {

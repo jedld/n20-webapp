@@ -25,3 +25,13 @@ def test_recharge_is_shown_in_the_action_name():
                                'description': 'Exhales fire.'})
     assert entry['name'].endswith('(Recharge 5-6)')
     assert entry['text'] == 'Exhales fire.'
+
+
+def test_hovering_flight_speed_is_labelled():
+    """SRD "(hover)" flight shows on the stat block: the engine key is
+    ``hover: true`` (docs/CAMPAIGN_BUILDING.md → Hover)."""
+    session = Session(root_path='templates', event_manager=EventManager())
+    specter = Npc(session, 'specter')
+    assert build_npc_stat_block(specter)['speed'] == '50 ft., fly 50 ft. (hover)'
+    bat = Npc(session, 'bat')
+    assert 'hover' not in build_npc_stat_block(bat)['speed']

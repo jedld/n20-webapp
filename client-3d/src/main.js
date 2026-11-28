@@ -292,6 +292,65 @@ async function main() {
       }
     }, 80);
   }
+  // Hover altitude dock (docs/ELEVATION.md): shown while a flying creature
+  // you control is on the map; ±5/±10 ft (one/two squares) or Land. The
+  // engine charges 1 ft of movement per ft and clamps to the movement left.
+  const hoverDock = document.getElementById('hover-altitude');
+  const hoverValueEl = document.getElementById('hover-altitude-value');
+  let hoverUid = null;
+
+  function controlledUids() {
+    const ids = (cfg.userEntityIds || []).map(String);
+    const pov = String(cfg.povEntity || '');
+    if (pov && !ids.includes(pov)) ids.push(pov);
+    return ids;
+  }
+
+  function updateHoverDock() {
+    if (!hoverDock) return;
+    const ids = controlledUids();
+    const ent = (state?.entities || []).find(
+      (e) => e.flying && ids.includes(String(e.uid)),
+    );
+    if (!ent) {
+      hoverDock.hidden = true;
+      hoverUid = null;
+      return;
+    }
+    hoverUid = String(ent.uid);
+    if (hoverValueEl) {
+      hoverValueEl.textContent = `${Math.round(Number(ent.altitude_ft) || 0)} ft`;
+    }
+    hoverDock.hidden = false;
+  }
+
+  hoverDock?.querySelectorAll('[data-alt-delta]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!hoverUid) return;
+      const ent = (state?.entities || []).find((e) => String(e.uid) === hoverUid);
+      const current = Number(ent?.altitude_ft) || 0;
+      const target = Math.max(0, current + (Number(btn.dataset.altDelta) || 0));
+      if (target === current) return;
+      hoverDock.classList.add('is-busy');
+      try {
+        const payload = await client.postAction({
+          id: hoverUid,
+          action: 'FlyAltitudeAction',
+          opts: { action_type: 'fly_altitude', source: hoverUid, altitude_ft: target },
+        });
+        if (payload && payload.status === 'error') {
+          setStatus(payload.message || 'Cannot change altitude');
+        }
+      } catch (err) {
+        console.warn(err);
+        setStatus('Cannot change altitude');
+      } finally {
+        hoverDock.classList.remove('is-busy');
+        scheduleRefresh();
+      }
+    });
+  });
+
   document.getElementById('noteModalClose')?.addEventListener('click', () => {
     if (noteModal) noteModal.hidden = true;
   });
@@ -463,6 +522,7 @@ async function main() {
         client.requestEffects();
       }
       syncIlluminationUi(state);
+      updateHoverDock();
       setStatus('');
     } catch (err) {
       console.error(err);
@@ -622,12 +682,18 @@ async function main() {
       setStatus(type === 'select_target' ? 'Select a target' : 'Choose affected area');
       return;
     }
-    if (type === 'select_choice' && data.param?.[0]?.choices) {
-      const choice = window.prompt((data.param[0].choices || []).map((c) => c[0]).join('\n'));
-      const match = (data.param[0].choices || []).find((c) => String(c[0]) === choice || String(c[1]) === choice);
-      if (match) {
-        await submitAction(entity, action, opts, { choice: match[1] });
-      }
+    if (type === 'select_choice') {
+      // Spell menus (Summon Elemental variants, Enlarge/Reduce, ...): click a
+      // button instead of typing the option, like the 2D select-choice modal.
+      hideActionBar();
+      openChoicePanel(uid, action, opts || {}, data);
+      return;
+    }
+    if (type === 'text_input') {
+      // Free-text step (Message, Sending whispers): same opts contract as the
+      // 2D client, then re-post with the clicked target re-sent.
+      hideActionBar();
+      openTextInputPanel(uid, action, opts || {}, data, source);
       return;
     }
     if (type === 'select_items') {
@@ -636,6 +702,114 @@ async function main() {
       hideActionBar();
       openLootPanel(uid, action, opts || {}, data);
     }
+  }
+
+  // --- choice picker panel (3D sibling of the 2D select-choice modal) ---
+  let choicePanelEl = null;
+
+  function closeChoicePanel() {
+    if (choicePanelEl) {
+      choicePanelEl.remove();
+      choicePanelEl = null;
+    }
+  }
+
+  function openChoicePanel(entityUid, action, opts, stepData) {
+    closeChoicePanel();
+    const p0 = (Array.isArray(stepData.param) && stepData.param[0]) || {};
+    const choices = Array.isArray(p0.choices) ? p0.choices : [];
+    if (!choices.length) {
+      scheduleRefresh(80);
+      return;
+    }
+    const title = stepData.label || p0.label || 'Select an option';
+    const wrap = document.createElement('div');
+    wrap.className = 'vtt-3d-note-modal vtt-3d-choice-modal';
+    wrap.innerHTML = `<div class="vtt-3d-note-modal-panel">`
+      + `<div class="vtt-3d-note-modal-header"><h2>${escapeHtml3d(title)}</h2>`
+      + '<button type="button" class="btn btn-xs vtt-3d-choice-close" title="Close">✕</button></div>'
+      + `<div class="vtt-3d-choice-list">`
+      + choices.map((c) => {
+        const [labelRaw, value] = Array.isArray(c) ? c : [c, c];
+        return `<button type="button" class="btn btn-sm btn-default vtt-3d-choice-item" `
+          + `data-choice="${escapeHtml3d(String(value ?? ''))}">${escapeHtml3d(String(labelRaw ?? value ?? ''))}</button>`;
+      }).join('')
+      + '</div></div>';
+    document.body.appendChild(wrap);
+    choicePanelEl = wrap;
+
+    wrap.querySelector('.vtt-3d-choice-close')?.addEventListener('click', closeChoicePanel);
+    wrap.addEventListener('click', (ev) => {
+      if (ev.target === wrap) closeChoicePanel();
+    });
+    wrap.querySelectorAll('.vtt-3d-choice-item').forEach((btn) => {
+      btn.addEventListener('click', async (ev) => {
+        ev.preventDefault();
+        closeChoicePanel();
+        await submitAction({ uid: entityUid }, action, opts, { choice: btn.getAttribute('data-choice') });
+      });
+    });
+  }
+
+  // --- free-text step panel (Message / Sending whispers in the 3D VTT) ---
+  let textPanelEl = null;
+
+  function closeTextInputPanel() {
+    if (textPanelEl) {
+      textPanelEl.remove();
+      textPanelEl = null;
+    }
+  }
+
+  function openTextInputPanel(entityUid, action, opts, stepData, source) {
+    closeTextInputPanel();
+    const p0 = (Array.isArray(stepData.param) && stepData.param[0]) || {};
+    const field = p0.field || 'value';
+    const label = p0.label || stepData.label || 'Enter a value';
+    const wrap = document.createElement('div');
+    wrap.className = 'vtt-3d-note-modal vtt-3d-choice-modal';
+    wrap.innerHTML = `<div class="vtt-3d-note-modal-panel">`
+      + `<div class="vtt-3d-note-modal-header"><h2>${escapeHtml3d(label)}</h2>`
+      + '<button type="button" class="btn btn-xs vtt-3d-choice-close" title="Close">✕</button></div>'
+      + `<div class="vtt-3d-choice-list">`
+      + `<input class="vtt-3d-text-input" type="text" placeholder="${escapeHtml3d(p0.placeholder || '')}">`
+      + '<button type="button" class="btn btn-sm btn-primary vtt-3d-text-ok">Send</button>'
+      + '</div></div>';
+    document.body.appendChild(wrap);
+    textPanelEl = wrap;
+
+    const input = wrap.querySelector('.vtt-3d-text-input');
+    wrap.querySelector('.vtt-3d-choice-close')?.addEventListener('click', closeTextInputPanel);
+    wrap.addEventListener('click', (ev) => {
+      if (ev.target === wrap) closeTextInputPanel();
+    });
+    const submit = async () => {
+      const value = String(input.value || '').trim();
+      if (!value) {
+        input.focus();
+        return;
+      }
+      closeTextInputPanel();
+      const nextOpts = { ...opts, [field]: value };
+      // Re-send the square clicked in the previous select_target step so the
+      // server does not drop the target (same contract as the 2D client).
+      const extra = {};
+      if (Number.isFinite(source?.x) && Number.isFinite(source?.y)) {
+        extra.target = { x: source.x, y: source.y };
+      }
+      await submitAction({ uid: entityUid }, action, nextOpts, extra);
+    };
+    wrap.querySelector('.vtt-3d-text-ok')?.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      submit();
+    });
+    input?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        submit();
+      }
+    });
+    input?.focus();
   }
 
   // --- loot / take-items panel (2D modal-1 equivalent for the 3D VTT) ---

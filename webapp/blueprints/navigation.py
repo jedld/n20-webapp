@@ -279,6 +279,51 @@ def _difficult_terrain_lookup(battle_map, entity, battle):
     return _lookup
 
 
+def _path_step_elevation(battle_map, entity, from_sq, to_sq):
+    """Per-step elevation classification for /path terrain_info.
+
+    Returns None when the edge has no elevation relevance, otherwise a dict
+    with 'elevation' ('step' | 'climb' | 'blocked'), a signed 'elevation_ft'
+    delta, and (for climbs) 'climb_cost_grids'.
+    """
+    if not hasattr(battle_map, 'elevation_traverse'):
+        return None
+    try:
+        verdict = battle_map.elevation_traverse(from_sq, to_sq, entity)
+        if verdict == 'none':
+            return None
+        delta_ft = (
+            battle_map.elevation_ft_at(to_sq[0], to_sq[1])
+            - battle_map.elevation_ft_at(from_sq[0], from_sq[1])
+        )
+    except Exception:
+        return None
+    if verdict == 'free' and abs(delta_ft) < 0.01:
+        return None
+    info = {
+        'elevation': 'climb' if verdict == 'climb' else ('blocked' if verdict == 'blocked' else 'step'),
+        'elevation_ft': round(float(delta_ft), 2),
+    }
+    if verdict == 'climb':
+        try:
+            info['climb_cost_grids'] = round(
+                float(battle_map.elevation_climb_cost_grids(from_sq, to_sq, entity)), 3)
+        except Exception:
+            pass
+    return info
+
+
+def _path_destination_elevation(battle_map, dest):
+    """Destination-square elevation (feet) for the /path response, or None."""
+    try:
+        if not (0 <= dest[0] < battle_map.size[0] and 0 <= dest[1] < battle_map.size[1]):
+            return None
+        elev_ft = round(float(battle_map.elevation_ft_at(dest[0], dest[1])), 2)
+        return {'elevation_ft': elev_ft}
+    except Exception:
+        return None
+
+
 def pov_entities():
     current_game = get_current_game()
     if 'dm' in user_role():
@@ -877,12 +922,20 @@ def compute_path():
     terrain_info = []
     if path:
         diff_lookup = _difficult_terrain_lookup(battle_map, entity, battle)
+        has_elevation = bool(getattr(battle_map, 'has_elevation', lambda: False)())
+        prev_sq = None
         for x, y in path:
-            terrain_info.append({
+            entry = {
                 'x': x,
                 'y': y,
                 'difficult': bool(diff_lookup(x, y)),
-            })
+            }
+            if has_elevation and prev_sq is not None:
+                elev = _path_step_elevation(battle_map, entity, prev_sq, (int(x), int(y)))
+                if elev:
+                    entry.update(elev)
+            terrain_info.append(entry)
+            prev_sq = (int(x), int(y))
     _timing_log(f"path:post_process={(time.perf_counter()-_t_post)*1000:.1f}ms path_len={len(path) if path else 0} total={(time.perf_counter()-_t0)*1000:.1f}ms")
 
     path_data = {
@@ -892,6 +945,30 @@ def compute_path():
         "terrain_info": terrain_info,
         "can_move": can_move,
     }
+
+    # Elevation hints (additive; only present on maps with elevation data).
+    if getattr(battle_map, 'has_elevation', lambda: False)():
+        dest_elev = _path_destination_elevation(battle_map, dest)
+        if dest_elev:
+            path_data['destination_elevation_ft'] = dest_elev['elevation_ft']
+        # Hovered square is adjacent to the path start but a cliff face blocks
+        # the direct step (A* came back empty or short): tell the client so it
+        # can show "Cliff — cannot climb" instead of a generic block marker.
+        reached = bool(path) and (int(path[-1][0]), int(path[-1][1])) == dest
+        ddx = abs(dest[0] - int(path_start_x))
+        ddy = abs(dest[1] - int(path_start_y))
+        if (
+            not reached
+            and ddx <= 1 and ddy <= 1 and (ddx + ddy) > 0
+            and hasattr(battle_map, 'elevation_traverse')
+        ):
+            try:
+                if battle_map.elevation_traverse(
+                    (int(path_start_x), int(path_start_y)), dest, entity
+                ) == 'blocked':
+                    path_data['elevation_blocked'] = True
+            except Exception:
+                pass
 
     proc_cache[cache_key] = path_data
     if len(proc_cache) > _PATH_RESPONSE_CACHE_LIMIT:

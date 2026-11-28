@@ -1484,6 +1484,31 @@
     "rule": "/edit/catalog/maps"
   },
   {
+    "endpoint": "edit.edit_elevation_state",
+    "methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "rule": "/edit/elevation"
+  },
+  {
+    "endpoint": "edit.edit_elevation_region",
+    "methods": [
+      "OPTIONS",
+      "POST"
+    ],
+    "rule": "/edit/elevation/region"
+  },
+  {
+    "endpoint": "edit.edit_elevation_tiles",
+    "methods": [
+      "OPTIONS",
+      "POST"
+    ],
+    "rule": "/edit/elevation/tiles"
+  },
+  {
     "endpoint": "edit.edit_layer_place",
     "methods": [
       "OPTIONS",

@@ -40,6 +40,11 @@
       this.blocked = snapshot.blocked || [];
       this.passNormal = snapshot.pass_normal || [];
       this.passSqueeze = snapshot.pass_squeeze || [];
+      // Terrain elevation (feet, row-major) — see natural20/ai/pathfinding_cost_map.py.
+      this.elevation = snapshot.elevation || [];
+      this.ramp = snapshot.ramp || [];
+      this.elevationStepFt = Number(snapshot.elevation_step_ft) || 0;
+      this.climbSpeed = Number(ent.climb_speed) || 0;
     }
 
     static fromSnapshot(snapshot) {
@@ -67,10 +72,13 @@
         }
         maxX = Math.max(maxX, x);
         maxY = Math.max(maxY, y);
+        const elevationFt = parseFloat(el.getAttribute('data-elevation'));
         byKey[x + ',' + y] = {
           difficult: el.getAttribute('data-difficult') === 'True' || el.getAttribute('data-difficult') === 'true',
           blocked: el.getAttribute('data-blocked') === 'True' || el.getAttribute('data-blocked') === 'true',
           door: el.getAttribute('data-door') === 'True' || el.getAttribute('data-door') === 'true',
+          elevationFt: Number.isFinite(elevationFt) ? elevationFt : 0,
+          ramp: el.getAttribute('data-ramp') === 'True' || el.getAttribute('data-ramp') === 'true',
         };
       });
       const width = maxX + 1;
@@ -79,17 +87,24 @@
       const hazard = [];
       const door = [];
       const blocked = [];
+      const elevation = [];
+      const ramp = [];
       const passNormal = [];
       const passSqueeze = [];
       const ent = options.entity || {};
+      // Sheer cliffs (surface delta over the engine's default max climb) are
+      // not walkable on foot; server snapshots exclude them via pass bits.
+      const maxClimbFt = Number(options.max_climb_ft) || 15;
 
       for (let y = 0; y < height; y++) {
         for (let x = 0; x < width; x++) {
-          const t = byKey[x + ',' + y] || { difficult: false, blocked: true, door: false };
+          const t = byKey[x + ',' + y] || { difficult: false, blocked: true, door: false, elevationFt: 0, ramp: false };
           difficult.push(!!t.difficult);
           hazard.push(false);
           door.push(!!t.door);
           blocked.push(!!t.blocked);
+          elevation.push(t.elevationFt || 0);
+          ramp.push(!!t.ramp);
           let pn = 0;
           let ps = 0;
           DIR_OFFSETS.forEach((off, di) => {
@@ -100,6 +115,9 @@
             }
             const nt = byKey[nx + ',' + ny];
             if (!t.blocked && nt && !nt.blocked) {
+              if (Math.abs((nt.elevationFt || 0) - (t.elevationFt || 0)) > maxClimbFt && !(t.ramp || nt.ramp)) {
+                return;
+              }
               pn |= 1 << di;
               ps |= 1 << di;
             }
@@ -117,11 +135,15 @@
         entity: {
           prone: !!ent.prone,
           flying: !!ent.flying,
+          climb_speed: Number(ent.climb_speed) || 0,
         },
         difficult,
         hazard,
         door,
         blocked,
+        elevation,
+        elevation_step_ft: Number(options.elevation_step_ft) || 0,
+        ramp,
         pass_normal: passNormal,
         pass_squeeze: passSqueeze,
       });
@@ -156,13 +178,44 @@
       return this.costMap._tile(this.costMap.hazard, x, y);
     }
 
+    /**
+     * Mirror of SnapshotPathCompute._elevation_climb_cost
+     * (natural20/ai/pathfinding_cost_map.py): climbing a step+ of elevation
+     * costs 1 extra foot of movement per vertical foot (or the climb speed);
+     * ramps/stairs and flight ignore the height difference.
+     */
+    _elevationClimbCost(src, x, y) {
+      const cm = this.costMap;
+      if (cm.flying || !cm.elevation || cm.elevation.length === 0 || !src) {
+        return 0;
+      }
+      const si = cm._idx(src[0], src[1]);
+      const di = cm._idx(x, y);
+      if (si >= cm.elevation.length || di >= cm.elevation.length) {
+        return 0;
+      }
+      // 0.5 m one-step threshold when the map does not override it.
+      const stepFt = cm.elevationStepFt || 0.5 * 3.28084;
+      const delta = cm.elevation[di] - cm.elevation[si];
+      if (Math.abs(delta) <= stepFt || delta <= 0) {
+        return 0;
+      }
+      if ((di < cm.ramp.length && cm.ramp[di]) || (si < cm.ramp.length && cm.ramp[si])) {
+        return 0;
+      }
+      return cm.climbSpeed > 0 ? delta / cm.climbSpeed : delta / cm.feetPerGrid;
+    }
+
     _baseMoveCost(x, y, src) {
       let cost = this.costMap._tile(this.costMap.difficult, x, y) && !this.costMap.flying ? 2 : 1;
       if (this.costMap.prone) {
         cost += 1;
       }
-      if (src && (src[0] !== x || src[1] !== y)) {
-        cost += 0.1;
+      if (src) {
+        cost += this._elevationClimbCost(src, x, y);
+        if (src[0] !== x && src[1] !== y) {
+          cost += 0.1;
+        }
       }
       return cost;
     }

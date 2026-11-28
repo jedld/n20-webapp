@@ -231,6 +231,31 @@ def register(registry: ToolRegistry) -> None:
             if isinstance(spell_choice, str) and spell_choice.strip():
                 match.append(spell_choice.strip())
 
+        if klass.__name__ == 'FlyAltitudeAction':
+            # Hover altitude (docs/ELEVATION.md): stepper-style absolute
+            # altitude in feet; no targeting, so build it directly.
+            altitude_ft = opts.get('altitude_ft')
+            if altitude_ft is None:
+                raise tool_error('FlyAltitudeAction requires opts.altitude_ft '
+                                 '(feet above the current square floor)')
+            try:
+                action = klass(context.game_session, ent, 'fly_altitude',
+                               {'altitude_ft': float(altitude_ft)})
+            except (TypeError, ValueError):
+                raise tool_error('opts.altitude_ft must be a number (feet)')
+            try:
+                _with_dm_mcp_privileges(ent, lambda: context.current_game.commit_and_update('dm', action, [ent]))
+            except Exception as exc:
+                raise tool_error(f'Action failed during commit: {exc}')
+            context.log_dm(f"DM hovered {ent.label()} at {getattr(ent, 'altitude_ft', 0)} ft")
+            context.emit_refresh()
+            return {
+                'entity_uid': entity_uid,
+                'action_type': action_type,
+                'committed': True,
+                'altitude_ft': float(getattr(ent, 'altitude_ft', 0.0) or 0.0),
+            }
+
         from natural20.utils.action_builder import autobuild
 
         def _build_action():
@@ -276,11 +301,18 @@ def register(registry: ToolRegistry) -> None:
                     'type': 'array',
                     'items': {'type': 'array', 'items': {'type': 'integer'}, 'minItems': 2, 'maxItems': 2},
                 },
+                'altitude_ft': {
+                    'type': 'number',
+                    'description': 'Flyers only: hover altitude (feet above the '
+                                   'destination square floor) when the move ends. '
+                                   'Costs 1 ft of movement per ft up/down.',
+                },
             },
         },
         category='actions',
     )
-    def move(context: MCPContext, entity_uid: str, path: List[List[int]]):
+    def move(context: MCPContext, entity_uid: str, path: List[List[int]],
+             altitude_ft: Optional[float] = None):
         ent = _resolve(context, entity_uid)
         battle = _safe(lambda: context.current_game.get_current_battle())
         battle_map = context.map_for_entity(ent)
@@ -293,16 +325,21 @@ def register(registry: ToolRegistry) -> None:
         from natural20.actions.move_action import MoveAction
         action = MoveAction(context.game_session, ent, 'move')
         action.move_path = clean
+        if altitude_ft is not None:
+            action.target_altitude_ft = float(altitude_ft)
         try:
             context.current_game.commit_and_update('dm', action, [ent])
         except Exception as exc:
             raise tool_error(f'Move failed: {exc}')
         context.emit_refresh()
-        return {
+        result = {
             'entity_uid': entity_uid,
             'from': clean[0],
             'to': clean[-1],
         }
+        if altitude_ft is not None:
+            result['altitude_ft'] = float(getattr(ent, 'altitude_ft', 0.0) or 0.0)
+        return result
 
     @tool(
         registry,

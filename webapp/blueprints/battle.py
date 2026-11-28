@@ -1270,11 +1270,34 @@ def action():
                                            entities=target_list)
         _mark('phase_target_ms')
 
+        if action_type in ('FlyAltitudeAction', 'fly_altitude'):
+            # Hover altitude change (docs/ELEVATION.md): a flyer rises or
+            # descends above its square; costs 1 ft of movement per ft.
+            from natural20.actions.fly_altitude_action import FlyAltitudeAction
+            altitude_ft = action_request.get('altitude_ft', opts.get('altitude_ft'))
+            if altitude_ft is None:
+                return jsonify({'status': 'error',
+                                'message': 'Missing altitude_ft for fly_altitude'}), 400
+            if not entity.is_flying():
+                return jsonify({'status': 'error',
+                                'message': 'Only flying creatures can change altitude'}), 400
+            action = FlyAltitudeAction(get_game_session(), entity, 'fly_altitude',
+                                       {'altitude_ft': altitude_ft})
+            result = _commit_and_update(action, pov_entities)
+            return jsonify(result)
+
         if action_type == 'MoveAction':
             _t_build = time.perf_counter()
             path = action_request.get('path', None)
             manual_jump = action_request.get('manual_jump') or []
             action = MoveAction(get_game_session(), entity, 'move')
+            hover_alt = action_request.get('altitude_ft', opts.get('altitude_ft'))
+            if hover_alt is not None:
+                # Hover altitude to hold at the end of the move (flyers).
+                try:
+                    action.target_altitude_ft = float(hover_alt)
+                except (TypeError, ValueError):
+                    pass
             _ctx['phase_build_ms'] += (time.perf_counter() - _t_build) * 1000.0
             if path:
                 move_path = sorted([(int(index), [int(coord[0]), int(coord[1])]) for index, coord in enumerate(path)])

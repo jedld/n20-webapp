@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   cellCenter,
+  cliffFaceQuads,
   doorAssemblies,
   doorBoxes,
   doorModelKind,
   edgeWallBoxes,
   floorPlane,
   floorQuads,
+  feetToWorld,
   foggedCells,
   fogMaskBytes,
   fogMaskCells,
@@ -29,6 +31,7 @@ import {
   windowAssemblies,
   solidWallBoxes,
   stairHoleCells,
+  WALL_HEIGHT,
   stairStepBoxes,
   stairStepCount,
   stairSurfaceY,
@@ -386,6 +389,89 @@ describe('geometry', () => {
     expect(chasmDepthWorld({})).toBe(CHASM_DEFAULT_DEPTH);
     expect(chasmDepthWorld({ fall_distance: 10 })).toBeCloseTo(2);
     expect(chasmDepthWorld({ fall_distance: 100 })).toBe(3.2);
+  });
+
+  it('converts feet to world units via feet_per_grid', () => {
+    expect(feetToWorld(5, 5, 1)).toBe(1);
+    expect(feetToWorld(-10, 5, 1)).toBe(-2);
+    expect(feetToWorld(5, 0, 1)).toBe(1); // fallback fpg = 5
+    expect(feetToWorld(5, 5, 2)).toBe(2);
+    expect(feetToWorld('nope', 5, 1)).toBe(0);
+  });
+
+  it('floors rise to per-square elevation without changing UVs', () => {
+    // 2x1 grid: cell (1,0) at 10 ft => 2 world units up (fpg 5)
+    const quads = floorQuads([2, 1], [], 1, [], { elevation: [0, 10], feetPerGrid: 5 });
+    expect(quads.quadCount).toBe(2);
+    expect(quads.positions[1]).toBe(0); // cell (0,0) flat
+    const v = 4; // first vertex of cell (1,0)
+    expect(quads.positions[v * 3 + 1]).toBeCloseTo(2);
+    expect(quads.positions[v * 3 + 4]).toBeCloseTo(2);
+    // flat normals stay up; UVs match the flat mapping exactly
+    expect(quads.normals[1]).toBe(1);
+    expect(quads.uvs.slice(v * 2, v * 2 + 8)).toEqual([0.5, 1, 1, 1, 1, 0, 0.5, 0]);
+    // water sits WATER_DEPTH below its OWN elevation
+    const wet = floorQuads([2, 1], [[1, 0]], 1, [], { elevation: [0, 10], feetPerGrid: 5 });
+    expect(wet.positions[v * 3 + 1]).toBeCloseTo(2 - WATER_DEPTH);
+  });
+
+  it('ramp cells slope down to their lowest neighbour', () => {
+    // cell (0,0) at 5 ft (1 world unit) ramping down to (1,0) at 0 ft
+    const quads = floorQuads([2, 1], [], 1, [], {
+      elevation: [5, 0],
+      feetPerGrid: 5,
+      rampCells: [[0, 0]],
+    });
+    // corners: NW(x0,z0)=1, NE(x1,z0)=0, SE(x1,z1)=0, SW(x0,z1)=1
+    expect(quads.positions[1]).toBeCloseTo(1);
+    expect(quads.positions[4]).toBeCloseTo(0);
+    expect(quads.positions[7]).toBeCloseTo(0);
+    expect(quads.positions[10]).toBeCloseTo(1);
+    // tilted normal points up and downhill (+x)
+    expect(quads.normals[1]).toBeGreaterThan(0.5);
+    expect(quads.normals[0]).toBeGreaterThan(0);
+  });
+
+  it('cliffFaceQuads walls height differences and respects steps/ramps/solids', () => {
+    // 2x1 grid, 0 ft next to 6 ft (fpg 5 => 1.2 world units) => one face
+    const faces = cliffFaceQuads([2, 1], [0, 6], { elevationStepFt: 1.6, feetPerGrid: 5 });
+    expect(faces.faceCount).toBe(1);
+    expect(faces.positions.length).toBe(12);
+    const ys = [0, 1, 2, 3].map((i) => faces.positions[i * 3 + 1]);
+    expect(Math.min(...ys)).toBeCloseTo(0);
+    expect(Math.max(...ys)).toBeCloseTo(1.2); // 6 ft in world units
+    // the shared edge is x = 1 (between cells (0,0) and (1,0))
+    for (let i = 0; i < 4; i += 1) expect(faces.positions[i * 3]).toBeCloseTo(1);
+    // normals point toward the lower cell (-x since (1,0) is the higher one)
+    expect(faces.normals[1]).toBe(0);
+    expect(faces.normals[0]).toBeCloseTo(-1);
+    // height difference within one step => no wall
+    expect(cliffFaceQuads([2, 1], [0, 1.5], { elevationStepFt: 1.6, feetPerGrid: 5 }).faceCount).toBe(0);
+    // ramp on either side suppresses the shared-edge face
+    expect(cliffFaceQuads([2, 1], [0, 6], {
+      elevationStepFt: 1.6, feetPerGrid: 5, rampCells: [[0, 0]],
+    }).faceCount).toBe(0);
+    expect(cliffFaceQuads([2, 1], [0, 6], {
+      elevationStepFt: 1.6, feetPerGrid: 5, rampCells: [[1, 0]],
+    }).faceCount).toBe(0);
+    // solid-wall cells never get elevation faces beside them
+    expect(cliffFaceQuads([2, 1], [0, 6], {
+      elevationStepFt: 1.6, feetPerGrid: 5, solidCells: [[1, 0]],
+    }).faceCount).toBe(0);
+    // pits: negative elevation walls in from the rim, one face per border
+    expect(cliffFaceQuads([2, 1], [0, -6], { elevationStepFt: 1.6, feetPerGrid: 5 }).faceCount).toBe(1);
+    // flat / missing elevation stays completely inert
+    expect(cliffFaceQuads([2, 1], [], {}).faceCount).toBe(0);
+    expect(cliffFaceQuads([2, 1], [0, 0], { elevationStepFt: 1.6 }).faceCount).toBe(0);
+  });
+
+  it('wall boxes lift by their cell elevation when elevationAt is given', () => {
+    const flat = solidWallBoxes([[2, 3]])[0];
+    expect(flat.y).toBeCloseTo(WALL_HEIGHT / 2);
+    const lifted = solidWallBoxes([[2, 3]], { elevationAt: (x, y) => (x === 2 && y === 3 ? 2 : 0) })[0];
+    expect(lifted.y).toBeCloseTo(2 + WALL_HEIGHT / 2);
+    const edge = edgeWallBoxes([{ x: 1, y: 1, edges: ['n'] }], { elevationAt: () => 1 })[0];
+    expect(edge.y).toBeCloseTo(1 + WALL_HEIGHT / 2);
   });
 
   it('builds medium-creature stair steps and token heights', () => {

@@ -40,6 +40,19 @@
             <button id="zoom-reset" type="button" title="Reset camera">Reset</button>
             <button id="camera-topdown" type="button" title="Top-down view">Top</button>
         </div>
+        {# Hover altitude stepper (docs/ELEVATION.md): shown while a
+           creature you control is flying. Up/down costs 1 ft movement per ft. #}
+        <div id="hover-altitude" class="hover-altitude" hidden title="Fly higher or lower (1 ft movement per ft)">
+            <span class="hover-altitude-label">Hover</span>
+            <div class="hover-altitude-row">
+                <button type="button" class="hover-alt-btn" data-alt-delta="-10" title="Descend 10 ft">−10</button>
+                <button type="button" class="hover-alt-btn" data-alt-delta="-5" title="Descend 5 ft">−5</button>
+                <span id="hover-altitude-value" class="hover-altitude-value">0 ft</span>
+                <button type="button" class="hover-alt-btn" data-alt-delta="5" title="Ascend 5 ft">+5</button>
+                <button type="button" class="hover-alt-btn" data-alt-delta="10" title="Ascend 10 ft">+10</button>
+                <button type="button" id="hover-altitude-land" class="hover-alt-btn hover-alt-land" data-alt-delta="-100000" title="Descend to the ground">Land</button>
+            </div>
+        </div>
         {% if 'dm' in role %}
         <div id="vtt3d-illumination" class="vtt-3d-illumination" title="3D global illumination">
             <label for="vtt3d-illumination-slider">Light</label>

@@ -431,6 +431,9 @@
     if (window.MapAnnotationsEdit && overlay.annotations) {
       window.MapAnnotationsEdit.render(overlay.annotations);
     }
+    if (window.MapElevationEdit && overlay.elevation && typeof window.MapElevationEdit.render === 'function') {
+      window.MapElevationEdit.render(overlay.elevation);
+    }
     overlayState.loaded = true;
   }
 
@@ -1054,6 +1057,14 @@
       ) {
         return;
       }
+      // An armed elevation edit mode (paint / group drawing) owns the map click.
+      if (
+        window.MapElevationEdit &&
+        typeof window.MapElevationEdit.isIntercepting === 'function' &&
+        window.MapElevationEdit.isIntercepting()
+      ) {
+        return;
+      }
       const $tile = $(e.target).closest('.tiles-container .tile');
       if (!$tile.length) {
         return;
@@ -1358,6 +1369,9 @@
       if (window.MapAnnotationsEdit && typeof window.MapAnnotationsEdit.setEnabled === 'function') {
         window.MapAnnotationsEdit.setEnabled(true);
       }
+      if (window.MapElevationEdit && typeof window.MapElevationEdit.setEnabled === 'function') {
+        window.MapElevationEdit.setEnabled(true);
+      }
     } else {
       clearOverlay();
       $('.edit-mode-banner').remove();
@@ -1365,6 +1379,9 @@
       $('body').removeClass('edit-mode-shift-armed');
       if (window.MapAnnotationsEdit && typeof window.MapAnnotationsEdit.setEnabled === 'function') {
         window.MapAnnotationsEdit.setEnabled(false);
+      }
+      if (window.MapElevationEdit && typeof window.MapElevationEdit.setEnabled === 'function') {
+        window.MapElevationEdit.setEnabled(false);
       }
     }
   }

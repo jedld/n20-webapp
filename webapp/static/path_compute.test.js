@@ -115,3 +115,93 @@ describe('PathCompute (client)', () => {
     expect(costMap.blocked[3]).toBe(true);
   });
 });
+
+describe('PathCompute elevation costs (mirror of SnapshotPathCompute)', () => {
+  // 3x1 strip: (0,0) baseline, (1,0)/(2,0) raised by 2 m (6.56168 ft).
+  // Step threshold 0.5 m (1.64042 ft), feet_per_grid 5, no climb speed:
+  // climbing 6.56168 ft costs 6.56168 / 5 = 1.312336 extra grids.
+  const TWO_M_FT = 2 * 3.28084;
+
+  function elevationSnapshot(overrides) {
+    const opts = Object.assign({ ramp: [false, false, false], climbSpeed: 0, flying: false }, overrides || {});
+    return {
+      version: 1,
+      width: 3,
+      height: 1,
+      feet_per_grid: 5,
+      entity: { prone: false, flying: opts.flying, climb_speed: opts.climbSpeed },
+      difficult: [false, false, false],
+      hazard: [false, false, false],
+      door: [false, false, false],
+      blocked: [false, false, false],
+      pass_normal: [1 << 6, (1 << 1) | (1 << 6), 1 << 1],
+      pass_squeeze: [1 << 6, (1 << 1) | (1 << 6), 1 << 1],
+      elevation: [0, TWO_M_FT, TWO_M_FT],
+      ramp: opts.ramp,
+      elevation_step_ft: 0.5 * 3.28084,
+    };
+  }
+
+  test('climbing a step+ edge adds elevation cost', () => {
+    const pc = new PathCompute(PathfindingCostMap.fromSnapshot(elevationSnapshot()));
+    expect(pc._baseMoveCost(1, 0, [0, 0])).toBeCloseTo(1 + TWO_M_FT / 5, 5);
+    // Flat edge between equal heights: plain cost.
+    expect(pc._baseMoveCost(2, 0, [1, 0])).toBeCloseTo(1, 5);
+    // Stepping down is free (no climb cost).
+    expect(pc._baseMoveCost(0, 0, [1, 0])).toBeCloseTo(1, 5);
+  });
+
+  test('ramp/stairs edges have no climb cost', () => {
+    const pc = new PathCompute(
+      PathfindingCostMap.fromSnapshot(elevationSnapshot({ ramp: [false, true, false] }))
+    );
+    expect(pc._baseMoveCost(1, 0, [0, 0])).toBeCloseTo(1, 5);
+  });
+
+  test('flying ignores elevation', () => {
+    const pc = new PathCompute(
+      PathfindingCostMap.fromSnapshot(elevationSnapshot({ flying: true }))
+    );
+    expect(pc._baseMoveCost(1, 0, [0, 0])).toBeCloseTo(1, 5);
+  });
+
+  test('climb speed replaces the feet-per-foot cost', () => {
+    const pc = new PathCompute(
+      PathfindingCostMap.fromSnapshot(elevationSnapshot({ climbSpeed: 2 }))
+    );
+    expect(pc._baseMoveCost(1, 0, [0, 0])).toBeCloseTo(1 + TWO_M_FT / 2, 5);
+  });
+
+  test('climb cost trims the path under a movement budget', () => {
+    const pc = new PathCompute(PathfindingCostMap.fromSnapshot(elevationSnapshot()));
+    // Full budget: reach (2,0).
+    expect(pc.computePath(0, 0, 2, 0, { available_movement_cost: 30 })).toEqual([[0, 0], [1, 0], [2, 0]]);
+    // 15 ft: the climb edge costs (1 + 1.312336) * 5 = 11.56 ft, but the
+    // second edge brings the total to 16.56 ft > 15, so the path stops at (1,0).
+    expect(pc.computePath(0, 0, 2, 0, { available_movement_cost: 15 })).toEqual([[0, 0], [1, 0]]);
+  });
+
+  test('fromTiles reads data-elevation/data-ramp and blocks sheer cliffs', () => {
+    const { JSDOM } = require('jsdom');
+    const dom = new JSDOM(`
+      <div class="tile" data-coords-x="0" data-coords-y="0" data-difficult="False" data-blocked="False" data-elevation="0"></div>
+      <div class="tile" data-coords-x="1" data-coords-y="0" data-difficult="False" data-blocked="False" data-elevation="20"></div>
+    `);
+    const costMap = PathfindingCostMap.fromTiles(dom.window.document.querySelectorAll('.tile'));
+    expect(costMap.elevation).toEqual([0, 20]);
+    // 20 ft delta > default max climb (15 ft): edge not passable on foot.
+    const pc = new PathCompute(costMap);
+    expect(pc.computePath(0, 0, 1, 0)).toBeNull();
+
+    const rampDom = new JSDOM(`
+      <div class="tile" data-coords-x="0" data-coords-y="0" data-difficult="False" data-blocked="False" data-elevation="0"></div>
+      <div class="tile" data-coords-x="1" data-coords-y="0" data-difficult="False" data-blocked="False" data-elevation="20" data-ramp="True"></div>
+    `);
+    const rampMap = PathfindingCostMap.fromTiles(rampDom.window.document.querySelectorAll('.tile'));
+    expect(rampMap.ramp).toEqual([false, true]);
+    // Ramp keeps the edge walkable, with no vertical climb cost.
+    const rampPc = new PathCompute(rampMap);
+    expect(rampPc.computePath(0, 0, 1, 0)).toEqual([[0, 0], [1, 0]]);
+    expect(rampPc._baseMoveCost(1, 0, [0, 0])).toBeCloseTo(1, 5);
+  });
+});

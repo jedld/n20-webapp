@@ -6,10 +6,12 @@ import {
   WALL_HEIGHT,
   cellCenter,
   cellMaskBytes,
+  cliffFaceQuads,
   doorAssemblies,
   edgeWallBoxes,
   floorPlane,
   floorQuads,
+  feetToWorld,
   foggedCells,
   groupBoxesBySize,
   hatchHoleCells,
@@ -49,6 +51,7 @@ import {
   yawToDirection,
 } from './topple.js';
 import { addWaterTerrain } from './water.js';
+import { addLavaTerrain } from './lava.js';
 import { MAX_DECOR_LIGHTS } from './fixtureKinds.js';
 
 const FLOOR_FALLBACK = 0x3a3f4a;
@@ -145,6 +148,9 @@ export class MapScene {
     this._illumination = 1;
 
     this.floorMesh = null;
+    // Per-cell surface height (world units) from state.geometry.elevation.
+    // Rebuilt per applyState via _setupElevation; inert (always 0) on flat maps.
+    this._elevationAt = () => 0;
     this._vttMaterials = null;
     this._vttMaterialsKey = null;
     this.waterSim = null;
@@ -219,6 +225,7 @@ export class MapScene {
 
   async applyState(state) {
     this.state = state;
+    this._setupElevation(state);
     // cosmetic facing persisted by the server (entities[].rotation, degrees)
     for (const e of state.entities || []) {
       if (Number.isFinite(e.rotation) && this._dragRotationUid !== e.uid) {
@@ -233,6 +240,7 @@ export class MapScene {
     this._buildFog(state);
     await this._buildTokens(state);
     await this._buildObjectMarkers(state);
+    this._buildLavaTerrain(state);
     this._syncNameplates();
     this.fx.onMapReady();
     this.fx.applyMapStateEffects(state.effects || []);
@@ -250,6 +258,7 @@ export class MapScene {
 
   _clearRoot() {
     this.waterSim = null;
+    this.lavaSim = null;
     disposeObject(this.root);
     this.scene.remove(this.root);
     this.root = new THREE.Group();
@@ -269,10 +278,47 @@ export class MapScene {
     this._pathFlow = null;
   }
 
+  /**
+   * Build the per-cell surface-height lookup from /map_state geometry.
+   * `geometry.elevation` is row-major feet (negative = pits); empty array
+   * means a flat map and every offset stays 0 (previous behavior).
+   */
+  _setupElevation(state) {
+    const geo = state?.geometry || {};
+    const arr = Array.isArray(geo.elevation) ? geo.elevation : [];
+    const w = Number(state?.map?.size?.[0]) || 0;
+    const h = Number(state?.map?.size?.[1]) || 0;
+    if (!arr.length || !w || !h || arr.length !== w * h) {
+      this._elevationAt = () => 0;
+      return;
+    }
+    const feetPerGrid = state?.map?.feet_per_grid;
+    const cellSize = this.cellSize;
+    this._elevationAt = (x, y) => {
+      const xi = Number(x);
+      const yi = Number(y);
+      if (!Number.isFinite(xi) || !Number.isFinite(yi)) return 0;
+      if (xi < 0 || yi < 0 || xi >= w || yi >= h) return 0;
+      const ft = Number(arr[yi * w + xi]);
+      if (!Number.isFinite(ft)) return 0;
+      return feetToWorld(ft, feetPerGrid, cellSize);
+    };
+  }
+
+  /** Surface height (world Y) of a token/fixture standing on cell (x, y). */
+  _elevationY(x, y) {
+    return this._elevationAt ? this._elevationAt(x, y) : 0;
+  }
+
   async _buildFloor(state) {
     const plane = floorPlane(state.map.size, this.cellSize);
     const holes = hatchHoleCells(state.objects || []).concat(stairHoleCells(state.objects || []));
-    const quads = floorQuads(state.map.size, state.geometry?.water || [], this.cellSize, holes);
+    const mapGeo = state.geometry || {};
+    const quads = floorQuads(state.map.size, mapGeo.water || [], this.cellSize, holes, {
+      elevation: mapGeo.elevation || [],
+      feetPerGrid: state.map?.feet_per_grid,
+      rampCells: mapGeo.ramp_cells || [],
+    });
     let material;
     const bg = state.map.background;
     if (bg) {
@@ -299,12 +345,54 @@ export class MapScene {
       this.floorMesh = null;
     }
 
+    await this._buildElevationFaces(state);
+
     const grid = new THREE.GridHelper(Math.max(plane.width, plane.depth), Math.max(state.map.size[0], state.map.size[1]), GRID_COLOR, GRID_COLOR);
     grid.position.set(plane.x, 0.01, plane.z);
     grid.material.transparent = true;
     grid.material.opacity = 0.22;
     this.root.add(grid);
     this.setIllumination(state.map?.illumination);
+  }
+
+  /**
+   * Cliff faces for stepped elevation (inert when geometry.elevation is
+   * empty). Rendered double-sided so pit walls read from the rim and cliff
+   * walls from below; the material is a cached clone of the wall material.
+   */
+  async _buildElevationFaces(state) {
+    const geo = state.geometry || {};
+    if (!Array.isArray(geo.elevation) || !geo.elevation.length) return;
+    const faces = cliffFaceQuads(state.map.size, geo.elevation, {
+      elevationStepFt: geo.elevation_step_ft,
+      feetPerGrid: state.map?.feet_per_grid,
+      cellSize: this.cellSize,
+      rampCells: geo.ramp_cells || [],
+      solidCells: geo.solid_walls || [],
+    });
+    if (!faces.faceCount) return;
+    const material = await this._cliffMaterial(state);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(faces.positions, 3));
+    geometry.setAttribute('normal', new THREE.Float32BufferAttribute(faces.normals, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(faces.uvs, 2));
+    geometry.setIndex(faces.indices);
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.receiveShadow = true;
+    this.root.add(mesh);
+  }
+
+  async _cliffMaterial(state) {
+    const mats = await this._wallMaterials(state);
+    const key = this._vttMaterialsKey;
+    if (this._cliffMat && this._cliffMatKey === key) return this._cliffMat;
+    if (this._cliffMat) this._cliffMat.dispose();
+    this._cliffMat = (mats.wall || mats.stone).clone();
+    this._cliffMat.side = THREE.DoubleSide;
+    // cache-owned (shares the cached maps): keep disposeObject from freeing it
+    this._cliffMat.userData.shared = true;
+    this._cliffMatKey = key;
+    return this._cliffMat;
   }
 
   setIllumination(value) {
@@ -329,6 +417,14 @@ export class MapScene {
   async _buildWater(state) {
     const mats = await this._wallMaterials(state);
     this.waterSim = addWaterTerrain(this.root, state, mats, this.cellSize);
+  }
+
+  _buildLavaTerrain(state) {
+    // Animated, grid-seamless molten surface across connected lava cells.
+    this.lavaSim = addLavaTerrain(this.root, state, {
+      cellSize: this.cellSize,
+      elevationAt: (x, y) => this._elevationY(x, y),
+    });
   }
 
   _loadTexture(url) {
@@ -438,8 +534,13 @@ export class MapScene {
     if (mats.style === 'cave') {
       addCaveWalls(this.root, state, wallMat, this.cellSize);
     } else {
-      this._addInstancedBoxes(solidWallBoxes(state.geometry?.solid_walls || []), wallMat, { lockHeight });
-      this._addInstancedBoxes(edgeWallBoxes(state.geometry?.edge_walls || []), wallMat, { lockHeight });
+      const elevationAt = (x, y) => this._elevationY(x, y);
+      this._addInstancedBoxes(
+        solidWallBoxes(state.geometry?.solid_walls || [], { elevationAt }), wallMat, { lockHeight },
+      );
+      this._addInstancedBoxes(
+        edgeWallBoxes(state.geometry?.edge_walls || [], { elevationAt }), wallMat, { lockHeight },
+      );
     }
     const doors = state.geometry?.doors || [];
     for (const door of doors) {
@@ -587,8 +688,14 @@ export class MapScene {
       feetPerGrid: this.state?.map?.feet_per_grid,
       onLight: (light) => this._onDecorLight(light),
     });
-    const stairY = this._stairY(entity.x, entity.y);
-    const baseY = tokenBaseY(entity, { stairY });
+    // stairY keeps the combined surface height (3D stair fixture + cell
+    // elevation) so the flying-token ground shadow stays on the surface too
+    const stairY = this._stairY(entity.x, entity.y) + this._elevationY(entity.x, entity.y);
+    const baseY = tokenBaseY(entity, {
+      stairY,
+      cellSize: this.cellSize,
+      feetPerGrid: this.state?.map?.feet_per_grid,
+    });
     group.position.set(c.x + (size - 1) * 0.5, baseY, c.z + (size - 1) * 0.5);
     group.userData.entity = entity;
     group.userData.flying = flying;
@@ -785,7 +892,11 @@ export class MapScene {
     const opts = {
       geometry: state.geometry,
       feetPerGrid: state.map?.feet_per_grid,
+      elevationAt: (x, y) => this._elevationY(x, y),
       onLight: (light) => this._onDecorLight(light),
+      // Lava visuals live in the animated merged lava layer; fixtures only
+      // contribute the per-square glow lights.
+      lavaLayered: true,
     };
     for (const obj of state.objects || []) {
       if (obj.model?.src) {
@@ -1063,9 +1174,13 @@ export class MapScene {
         }
         const [x, y] = steps[index];
         const c = cellCenter(x, y, this.cellSize);
-        const stairY = this._stairY(x, y);
+        const stairY = this._stairY(x, y) + this._elevationY(x, y);
         const entity = mesh.userData.entity || {};
-        const baseY = tokenBaseY(entity, { stairY });
+        const baseY = tokenBaseY(entity, {
+          stairY,
+          cellSize: this.cellSize,
+          feetPerGrid: this.state?.map?.feet_per_grid,
+        });
         mesh.userData.stairY = stairY;
         mesh.userData.baseY = baseY;
         const from = mesh.position.clone();
@@ -1276,6 +1391,7 @@ export class MapScene {
     this.fxTtl = fxKeep;
     this.fx.tick(dt);
     this.waterSim?.tick(dt, this.fx.hasMapEffect('rain') || this.fx.hasMapEffect('water'));
+    this.lavaSim?.tick(dt);
     const t = this.clock.elapsedTime;
     const tweening = new Set(this.tweens.map((tw) => tw.mesh));
     for (const mesh of this.tokenMeshes.values()) {

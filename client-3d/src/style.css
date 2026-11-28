@@ -204,6 +204,27 @@ body.vtt-3d .hud-object-interact .object-quick-action {
   right: 8px;
 }
 
+/* choice picker + free-text panels (3D siblings of the 2D modals) */
+.vtt-3d-choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vtt-3d-choice-item {
+  text-align: left;
+}
+
+.vtt-3d-text-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: #241f19;
+  color: #f4ead9;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 4px;
+  padding: 6px 8px;
+}
+
 .vtt-3d-note-modal {
   position: fixed;
   inset: 0;
@@ -332,6 +353,70 @@ body.vtt-3d #zoom-level {
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
   border-radius: 6px;
   font-size: 12px;
+}
+
+/* Hover altitude dock (docs/ELEVATION.md): fly higher/lower for flyers. */
+.hover-altitude {
+  margin-top: 8px;
+  padding: 6px 8px;
+  background: rgba(12, 14, 20, 0.92);
+  color: #cfe4ff;
+  border: 1px solid rgba(120, 160, 220, 0.45);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.hover-altitude[hidden] {
+  display: none;
+}
+
+.hover-altitude.is-busy {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.hover-altitude-label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #8fb0d8;
+}
+
+.hover-altitude-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hover-altitude .hover-alt-btn {
+  min-width: 28px;
+  padding: 3px 6px;
+  border: 1px solid rgba(120, 160, 220, 0.4);
+  border-radius: 4px;
+  background: #1c2838;
+  color: #cfe4ff;
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.hover-altitude .hover-alt-btn:hover {
+  background: #2b3d55;
+}
+
+.hover-altitude .hover-alt-land {
+  color: #ffd9a0;
+  border-color: rgba(220, 180, 120, 0.4);
+}
+
+.hover-altitude-value {
+  min-width: 42px;
+  text-align: center;
+  font-weight: 600;
 }
 
 .vtt-3d-illumination label {
