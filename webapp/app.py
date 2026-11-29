@@ -3471,6 +3471,12 @@ def get_target():
             target_squares = []
             if build_map['param'][0]['type'] == 'select_choice':
                 build_map = build_map['next'](choice)
+            elif build_map['param'][0]['type'] == 'select_slider':
+                _p = build_map['param'][0]
+                _val = opts.get(_p.get('field', 'size'))
+                if _val is None:
+                    _val = _p.get('default')
+                build_map = build_map['next'](_val)
             elif build_map['param'][0]['type'] == 'select_empty_space':
                 build_map = build_map['next'](target)
             elif build_map['param'][0]['type'] == 'select_target':
@@ -3943,6 +3949,17 @@ def action():
                         else:
                             action_info['action'] = action_type
                             action_info['type'] = 'select_choice'
+                            action_info['param'] = action['param']
+                            return jsonify(action_info)
+                    elif param_details['type'] == 'select_slider':
+                        _field = param_details.get('field', 'size')
+                        _val = opts.get(_field)
+                        if _val is not None:
+                            action = action['next'](_val)
+                            continue
+                        else:
+                            action_info['action'] = action_type
+                            action_info['type'] = 'select_slider'
                             action_info['param'] = action['param']
                             return jsonify(action_info)
                     elif param_details['type'] == 'select_empty_space':

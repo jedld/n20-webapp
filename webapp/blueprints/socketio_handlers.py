@@ -16,6 +16,32 @@ def register_socketio_handlers(socketio):
     @socketio.on('connect')
     def _on_connect():
         emit_active_effects_for_client(emit)
+        _arm_battle_scripts_once()
+
+    def _arm_battle_scripts_once():
+        """Arm ``battle_script:`` maps once per process (docs/BATTLE_SCRIPTS.md).
+
+        A map with ``trigger: on_map_load`` starts its scripted battle as
+        soon as the VTT is first opened; the flag prevents retries, and the
+        campaign-level ``once`` bookkeeping prevents re-runs after the fight
+        (re-arm with MCP ``dm.battle_script`` op=run). While the campaign is
+        being authored (``--edit`` startup or edit mode on this session) the
+        auto-arm is skipped so opening the editor does not start the battle;
+        the DM runs it manually from DM Console > Battle Scripts or via MCP
+        ``dm.battle_script``."""
+        current_game = get_current_game()
+        if getattr(current_game, '_battle_scripts_armed', False):
+            return
+        try:
+            from webapp.scripted_battles import (
+                arm_battle_scripts,
+                battle_scripts_auto_arm_allowed,
+            )
+            if not battle_scripts_auto_arm_allowed():
+                return
+            arm_battle_scripts(current_game)
+        except Exception:
+            get_logger().exception('battle script arming failed')
 
     @socketio.on('request_effects')
     def _on_request_effects():

@@ -106,7 +106,8 @@ def register(registry: ToolRegistry) -> None:
                     'auto-targeting via autobuild. Pass a target entity uid in `target` '
                     'and free-form options in `opts` (e.g. spell name, at_level, '
                     'knock_unconscious=true for melee knockout, grapple_instead=true for '
-                    'NPC attacks with a grapple_instead option). '
+                    'NPC attacks with a grapple_instead option, size=<feet> for '
+                    'slider-sized spells like wall_of_force). '
                     'For doors and map objects, use action_type "InteractAction" (or omit '
                     'it and set opts.action to "open", "close", etc.). '
                     'InteractAction with `target` uses the DungeonMaster actor (same as '
@@ -230,6 +231,12 @@ def register(registry: ToolRegistry) -> None:
             spell_choice = opts.get('choice')
             if isinstance(spell_choice, str) and spell_choice.strip():
                 match.append(spell_choice.strip())
+            # Numeric slider steps (select_slider, e.g. Wall of Force wall
+            # length / dome radius / cube side in feet): pass the size number
+            # through match; non-numeric entries are ignored by that step.
+            size = opts.get('size')
+            if isinstance(size, (int, float)) and not isinstance(size, bool):
+                match.append(float(size))
 
         if klass.__name__ == 'FlyAltitudeAction':
             # Hover altitude (docs/ELEVATION.md): stepper-style absolute

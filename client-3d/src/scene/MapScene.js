@@ -38,6 +38,7 @@ import { doorPanelMaterials, disposeVttMaterials, loadVttMaterials, texturedBoxG
 import { addCaveWalls } from './caveWalls.js';
 import { addFixture, addTokenLight } from './fixtures.js';
 import { addCampaignModel, addPortcullis, addSecretDoor, addWindow } from './barriers.js';
+import { addDarknessClouds } from './darknessClouds.js';
 import { buildFigure } from './tokenModels.js';
 import {
   TOPPLE_MAX_SECONDS,
@@ -106,6 +107,7 @@ export class MapScene {
     this._rotationGhost = null;      // drag-time "facing" line
     this._dragRotationUid = null;
     this._toppling = [];             // live physics fall animations
+    this.darknessSims = [];          // animated volumetric darkness clouds
 
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -241,6 +243,7 @@ export class MapScene {
     await this._buildTokens(state);
     await this._buildObjectMarkers(state);
     this._buildLavaTerrain(state);
+    this._buildDarknessClouds(state);
     this._syncNameplates();
     this.fx.onMapReady();
     this.fx.applyMapStateEffects(state.effects || []);
@@ -259,6 +262,7 @@ export class MapScene {
   _clearRoot() {
     this.waterSim = null;
     this.lavaSim = null;
+    this.darknessSims = [];
     disposeObject(this.root);
     this.scene.remove(this.root);
     this.root = new THREE.Group();
@@ -918,6 +922,17 @@ export class MapScene {
     ));
   }
 
+  // Magical Darkness spell areas (state.darkness) rendered as looming
+  // volumetric smoke (see darknessClouds.js).
+  _buildDarknessClouds(state) {
+    const built = addDarknessClouds(this.root, state.darkness || [], {
+      feetPerGrid: state.map?.feet_per_grid,
+      cellSize: this.cellSize,
+      elevationAt: (x, y) => this._elevationY(x, y),
+    });
+    if (built) this.darknessSims.push(...built.sims);
+  }
+
   setPath(path, terrainInfo = null) {
     this._clearOverlays();
     if (!path || path.length < 2) return;
@@ -1393,6 +1408,7 @@ export class MapScene {
     this.waterSim?.tick(dt, this.fx.hasMapEffect('rain') || this.fx.hasMapEffect('water'));
     this.lavaSim?.tick(dt);
     const t = this.clock.elapsedTime;
+    for (const dark of this.darknessSims) dark.tick(t);
     const tweening = new Set(this.tweens.map((tw) => tw.mesh));
     for (const mesh of this.tokenMeshes.values()) {
       if (!mesh.userData.flying || tweening.has(mesh)) continue;

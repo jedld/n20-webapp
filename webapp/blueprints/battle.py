@@ -836,6 +836,14 @@ def get_target():
             target_squares = []
             if build_map['param'][0]['type'] == 'select_choice':
                 build_map = build_map['next'](choice)
+            elif build_map['param'][0]['type'] == 'select_slider':
+                # Numeric size step (Wall of Force length/radius): the client
+                # posts the chosen number in opts under the param's field.
+                _field = build_map['param'][0].get('field', 'size')
+                _val = opts.get(_field)
+                if _val is None:
+                    _val = build_map['param'][0].get('default')
+                build_map = build_map['next'](_val)
             elif build_map['param'][0]['type'] == 'text_input':
                 # Free-text step (Message, Sending): the hover preview just
                 # carries whatever text is already in opts (or none).
@@ -867,9 +875,26 @@ def get_target():
                 # Square/rectangular AoE. By default it extends from the
                 # clicked square to the south-east; params with
                 # ``centered: true`` (wall spells) are centered on it, and
-                # ``width``/``height`` give non-square footprints.
+                # ``width``/``height`` give non-square footprints. A bare
+                # select_square (no size) is just the clicked point (1x1).
+                # ``preview_radius`` (feet) instead previews a spherical
+                # footprint (round like the Darkness sphere, whose lighting
+                # model uses square-center distance).
                 param_details = build_map['param'][0]
-                size_ft = int(param_details.get('size', 10))
+                preview_radius = param_details.get('preview_radius')
+                if preview_radius:
+                    radius_sq = max(0, int(preview_radius) // (battle_map.feet_per_grid or 5))
+                    target_squares = []
+                    for dx in range(-radius_sq, radius_sq + 1):
+                        for dy in range(-radius_sq, radius_sq + 1):
+                            if dx * dx + dy * dy > radius_sq * radius_sq:
+                                continue
+                            tx, ty = x + dx, y + dy
+                            if 0 <= tx < battle_map.size[0] and 0 <= ty < battle_map.size[1]:
+                                target_squares.append([tx, ty])
+                    build_map = build_map['next']([x, y])
+                    continue
+                size_ft = int(param_details.get('size', battle_map.feet_per_grid or 5))
                 side_w = max(1, int(param_details.get('width', size_ft)) // battle_map.feet_per_grid)
                 side_h = max(1, int(param_details.get('height', size_ft)) // battle_map.feet_per_grid)
                 ox = -(side_w // 2) if param_details.get('centered') else 0
@@ -1561,6 +1586,18 @@ def action():
                         else:
                             action_info['action'] = action_type
                             action_info['type'] = 'select_choice'
+                            action_info['param'] = action['param']
+                            return jsonify(action_info)
+                    elif param_details['type'] == 'select_slider':
+                        # Numeric size step (Wall of Force length/radius/side).
+                        _field = param_details.get('field', 'size')
+                        _val = opts.get(_field)
+                        if _val is not None:
+                            action = action['next'](_val)
+                            continue
+                        else:
+                            action_info['action'] = action_type
+                            action_info['type'] = 'select_slider'
                             action_info['param'] = action['param']
                             return jsonify(action_info)
                     elif param_details['type'] == 'select_empty_space':
@@ -2263,6 +2300,11 @@ def get_targets_at_position():
                             elif test_build['param'][0]['type'] == 'select_choice':
                                 test_build = test_build['next'](
                                     opts.get('choice') or test_build['param'][0]['choices'][0][1])
+                            elif test_build['param'][0]['type'] == 'select_slider':
+                                _p = test_build['param'][0]
+                                test_build = test_build['next'](
+                                    opts.get(_p.get('field', 'size')) if opts.get(_p.get('field', 'size')) is not None
+                                    else _p.get('default'))
                             else:
                                 break
                         
@@ -2296,6 +2338,11 @@ def get_targets_at_position():
                     elif param_type == 'select_choice':
                         test_build = test_build['next'](
                             opts.get('choice') or test_build['param'][0]['choices'][0][1])
+                    elif param_type == 'select_slider':
+                        _p = test_build['param'][0]
+                        test_build = test_build['next'](
+                            opts.get(_p.get('field', 'size')) if opts.get(_p.get('field', 'size')) is not None
+                            else _p.get('default'))
                     else:
                         break
                 

@@ -632,9 +632,74 @@ button.vtt-menu-item:focus {
 
 .action-bar-tabs {
   display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 0;
+}
+
+/* Tabs (nav + panels) on the left; the concentration dock sits on the
+   right while the action bar is open for a concentrating entity. */
+.action-bar-tabs-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
   flex-direction: column;
   gap: 6px;
   min-height: 0;
+}
+
+.concentration-panel {
+  flex: 0 0 auto;
+  width: 158px;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid rgba(139, 0, 0, 0.55);
+  border-radius: 10px;
+  background:
+    radial-gradient(circle at top left, rgba(139, 0, 0, 0.22), transparent 60%),
+    rgba(20, 10, 10, 0.55);
+  box-shadow: 0 0 6px rgba(139, 0, 0, 0.25);
+}
+
+.concentration-panel-title {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(240, 170, 160, 0.8);
+}
+
+.concentration-panel-spell {
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff0e8;
+  overflow-wrap: anywhere;
+}
+
+.concentration-panel-id {
+  font-size: 10px;
+  color: rgba(244, 234, 217, 0.55);
+  overflow-wrap: anywhere;
+}
+
+.concentration-panel-dismiss {
+  margin-top: auto;
+  width: 100%;
+  padding: 4px 8px;
+  border: 1px solid rgba(139, 0, 0, 0.7);
+  border-radius: 8px;
+  background: rgba(139, 0, 0, 0.25);
+  color: #ffe9e4;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.concentration-panel-dismiss:hover {
+  background: rgba(170, 20, 20, 0.4);
 }
 
 .action-bar-tab-nav {
@@ -3253,6 +3318,70 @@ body.highlight-doors .tile.tile-door-highlight {
   100% { transform: translate3d(4%, 2%, 0); }
 }
 
+/* Magical Darkness (spell) — a looming cloud of thick, rolling smoke that
+   covers every square of the spell's sphere. Adjacent tiles overlap only
+   slightly (inset:-6%) so the blobs merge into one mass without the cloud
+   reading as much bigger than the actual area; --darkness-seed staggers
+   each tile's animation phase so the cloud churns instead of pulsing in
+   lockstep. */
+.magical-darkness-cloud {
+  position: absolute;
+  inset: -6%;
+  pointer-events: none;
+  z-index: 998;
+  border-radius: 46% 54% 52% 48% / 52% 46% 54% 48%;
+  background:
+    radial-gradient(60% 55% at 32% 30%, rgba(14, 14, 22, 0.94), rgba(8, 8, 14, 0.6) 55%, transparent 78%),
+    radial-gradient(55% 60% at 68% 66%, rgba(11, 11, 19, 0.9), rgba(6, 6, 12, 0.55) 58%, transparent 80%),
+    radial-gradient(72% 66% at 52% 48%, rgba(22, 22, 32, 0.78), transparent 74%);
+  filter: blur(1.5px);
+  animation: magical-darkness-loom 6.2s ease-in-out infinite;
+  animation-delay: calc(var(--darkness-seed, 0) * -0.89s);
+}
+
+.magical-darkness-cloud::before {
+  content: "";
+  position: absolute;
+  inset: -14%;
+  border-radius: 54% 46% 48% 52% / 46% 54% 48% 52%;
+  background:
+    radial-gradient(42% 46% at 26% 62%, rgba(34, 34, 50, 0.5), transparent 70%),
+    radial-gradient(38% 42% at 72% 34%, rgba(26, 26, 42, 0.45), transparent 72%),
+    radial-gradient(30% 34% at 50% 50%, rgba(40, 40, 58, 0.28), transparent 75%);
+  mix-blend-mode: screen;
+  animation: magical-darkness-drift 11s linear infinite;
+  animation-delay: calc(var(--darkness-seed, 0) * -1.57s);
+}
+
+/* Faint cold rim, as if the cloud swallows what little light remains. */
+.magical-darkness-cloud::after {
+  content: "";
+  position: absolute;
+  inset: 6%;
+  border-radius: inherit;
+  background:
+    radial-gradient(58% 52% at 50% 18%, rgba(130, 140, 180, 0.1), transparent 60%),
+    radial-gradient(64% 58% at 50% 84%, rgba(2, 2, 6, 0.55), transparent 66%);
+  animation: magical-darkness-breathe 7.5s ease-in-out infinite;
+  animation-delay: calc(var(--darkness-seed, 0) * -1.11s);
+}
+
+@keyframes magical-darkness-loom {
+  0%, 100% { transform: scale(0.98) translate3d(0, 1%, 0); opacity: 0.9; }
+  50% { transform: scale(1.02) translate3d(0, -2%, 0); opacity: 1; }
+}
+
+@keyframes magical-darkness-drift {
+  0% { transform: rotate(0deg) scale(1); }
+  50% { transform: rotate(180deg) scale(1.08); }
+  100% { transform: rotate(360deg) scale(1); }
+}
+
+@keyframes magical-darkness-breathe {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 0.85; }
+}
+
 .sleet-storm-marker {
   position: absolute;
   inset: 0;
@@ -3360,6 +3489,38 @@ body.highlight-doors .tile.tile-door-highlight {
     conic-gradient(from 160deg at 58% 40%, transparent 0 20deg, rgba(196, 212, 150, 0.7) 20deg 30deg, transparent 30deg),
     conic-gradient(from 160deg at 80% 82%, transparent 0 20deg, rgba(196, 212, 150, 0.7) 20deg 30deg, transparent 30deg);
   opacity: 0.85;
+}
+
+/* Wall of Force: an almost invisible force panel — the VTT shows only a
+ * faint shimmering edge, since the wall itself cannot be seen. */
+.wall-of-force-marker {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1000;
+  background:
+    linear-gradient(115deg, rgba(190, 225, 255, 0.10) 0%, rgba(230, 245, 255, 0.03) 45%, rgba(170, 210, 255, 0.12) 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(180, 220, 255, 0.45),
+    inset 0 0 10px rgba(150, 200, 255, 0.15);
+  border-radius: 2px;
+  animation: wall-of-force-shimmer 5s ease-in-out infinite;
+}
+
+.wall-of-force-marker::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    repeating-linear-gradient(105deg,
+      rgba(210, 235, 255, 0.0) 0 9px,
+      rgba(210, 235, 255, 0.10) 9px 10px);
+  opacity: 0.8;
+}
+
+@keyframes wall-of-force-shimmer {
+  0%, 100% { opacity: 0.75; }
+  50% { opacity: 0.95; }
 }
 
 /* Wall of Thorns: a dense, tall bramble wall (blocks line of sight). */

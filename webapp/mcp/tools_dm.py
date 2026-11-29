@@ -1184,6 +1184,77 @@ def register(registry: ToolRegistry) -> None:
 
     @tool(
         registry,
+        name='dm.battle_script',
+        description='Inspect and run map battle scripts (YAML `battle_script:` '
+                    'automation: auto-start battles, force barriers, round '
+                    'hazards). op=list | run | reset. run starts the script '
+                    'now (manual-trigger scripts, or re-runs with force=true); '
+                    'works even while campaign edit mode is on (edit mode only '
+                    'suppresses the automatic on_map_load start); reset clears '
+                    'a script\'s "already ran" flag so its on_map_load '
+                    'trigger can fire again.',
+        input_schema={
+            'type': 'object',
+            'required': ['op'],
+            'properties': {
+                'op': {'type': 'string', 'enum': ['list', 'run', 'reset']},
+                'map_name': {'type': 'string', 'description': 'Map the script is attached to.'},
+                'script_id': {'type': 'string', 'description': 'Alternative to map_name.'},
+                'force': {'type': 'boolean',
+                          'description': 'run: re-run even when once: true already latched.'},
+            },
+        },
+        category='dm',
+    )
+    def battle_script(context: MCPContext, op: str,
+                      map_name: Optional[str] = None,
+                      script_id: Optional[str] = None,
+                      force: bool = False):
+        from natural20.scripting import battle_script_for_map, has_script_run, reset_script_run
+        from natural20.scripting.battle_script import script_id as _compute_script_id
+        from webapp.scripted_battles import battle_script_status, run_battle_script
+
+        try:
+            if op == 'list':
+                return {'scripts': battle_script_status(context.current_game),
+                        'current_battle': context.current_game.get_current_battle() is not None}
+            if op in ('run', 'reset'):
+                target_map = None
+                target_sid = script_id
+                target_key = None
+                for name, battle_map in (getattr(context.current_game, 'maps', None) or {}).items():
+                    script = battle_script_for_map(context.game_session, battle_map)
+                    if not script:
+                        continue
+                    this_id = _compute_script_id(script, battle_map)
+                    if (map_name and name != map_name) or (script_id and this_id != script_id):
+                        continue
+                    target_map = battle_map
+                    target_sid = this_id
+                    target_key = name
+                    break
+                if target_map is None:
+                    raise ValueError(f'No battle script found (map={map_name!r}, id={script_id!r})')
+                if op == 'reset':
+                    reset_script_run(context.game_session, target_sid)
+                    # Allow the one-shot on_map_load auto-arm to fire again.
+                    context.current_game._battle_scripts_armed = False
+                    context.log_dm(f"DM reset battle script {target_sid}")
+                    return {'ok': True, 'id': target_sid,
+                            'has_run': has_script_run(context.game_session, target_sid)}
+                battle = run_battle_script(context.current_game,
+                                           map_name=target_key,
+                                           force=bool(force))
+                context.log_dm(f"DM ran battle script {target_sid}")
+                context.emit_refresh()
+                return {'ok': True, 'id': target_sid,
+                        'combatants': len(getattr(battle, 'combat_order', []) or [])}
+            raise ValueError(f'Unknown op: {op}')
+        except ValueError as exc:
+            raise tool_error(str(exc))
+
+    @tool(
+        registry,
         name='dm.set_controller',
         description='Set the engine-side controller for an entity. '
                     'kind: manual (DM web controller) | ai (heuristic) | llm (LlmMcpController) | '

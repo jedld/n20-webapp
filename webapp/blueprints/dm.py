@@ -1384,6 +1384,62 @@ def teleport_destinations():
     return jsonify(result)
 
 
+@dm_bp.route('/dm/battle_script', methods=['GET', 'POST'])
+def battle_script():
+    """DM panel + MCP for map battle scripts (docs/BATTLE_SCRIPTS.md).
+
+    GET               → one row per map carrying a ``battle_script:``
+    POST (JSON)       → op=list|run|reset, optional map / id / force.
+    Runs are allowed even while edit mode is on: the auto-arm is what edit
+    mode suppresses, the DM may always start a scripted battle manually.
+    """
+    if not session.get('username'):
+        return jsonify(error='Unauthorized'), 401
+    if 'dm' not in user_role():
+        return jsonify(error='Forbidden'), 403
+    from webapp.scripted_battles import battle_script_status, run_battle_script
+    game = get_current_game()
+    if request.method == 'GET':
+        return jsonify(scripts=battle_script_status(game))
+    data = request.get_json(silent=True) or request.form.to_dict()
+    op = str(data.get('op') or 'list').lower()
+    try:
+        if op == 'list':
+            return jsonify(scripts=battle_script_status(game))
+        if op == 'run':
+            battle = run_battle_script(
+                game,
+                map_name=(data.get('map') or None),
+                sid=(data.get('id') or None),
+                force=bool(data.get('force', True)),
+            )
+            return jsonify(status='ok',
+                           started=battle is not None,
+                           scripts=battle_script_status(game))
+        if op == 'reset':
+            from natural20.scripting import reset_script_run
+            from natural20.scripting.battle_script import (
+                battle_script_for_map, script_id as _compute_script_id)
+            session_state = game.game_session
+            target = str(data.get('id') or data.get('map') or '')
+            reset_uids = []
+            for name, battle_map in (getattr(game, 'maps', None) or {}).items():
+                script = battle_script_for_map(session_state, battle_map)
+                if not script:
+                    continue
+                sid = _compute_script_id(script, battle_map)
+                if target and target not in (sid, name):
+                    continue
+                reset_script_run(session_state, sid)
+                reset_uids.append(sid)
+            game._battle_scripts_armed = False
+            return jsonify(status='ok', reset=reset_uids,
+                           scripts=battle_script_status(game))
+    except ValueError as exc:
+        return jsonify(status='error', error=str(exc)), 400
+    return jsonify(status='error', error=f'unknown op {op!r}'), 400
+
+
 @dm_bp.route('/dm/items_catalog', methods=['GET'])
 def dm_items_catalog():
     """Return the full catalog of items (weapons + equipment + objects) for DM autocomplete."""

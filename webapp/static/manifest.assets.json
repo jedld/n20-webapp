@@ -40,7 +40,7 @@
     "edit_mode.min.js": "b090b7d8bc",
     "edit_properties.min.js": "9567e2667f",
     "effects.min.js": "6b152b276a",
-    "engine.min.js": "be7d377efc",
+    "engine.min.js": "346f4f0d95",
     "grapple_links.min.js": "8c0dfdfd0a",
     "inert-polyfill.min.js": "fcce9c44c6",
     "map_annotations_edit.min.js": "a395fef84a",
@@ -51,7 +51,7 @@
     "perf.min.js": "7305880b63",
     "sfx.min.js": "34f772af3c",
     "sheet.min.js": "ee44a3ab8e",
-    "spell_effects.min.js": "6cba99e2dc",
+    "spell_effects.min.js": "97304bc45d",
     "status_effects.min.js": "91bc7c59c9",
     "teleport_destinations.min.js": "1562fc043e",
     "utils.min.js": "ae8554f649",
@@ -65,8 +65,8 @@
     "journal.min.css": "51ba4e37df",
     "notebook.min.css": "e5ebb9b378",
     "sheet.min.css": "e203710971",
-    "styles.min.css": "14ffed489d"
+    "styles.min.css": "97a5b7aa66"
   },
-  "generatedAt": "2026-11-28T18:21:25.446Z",
-  "buildVersion": "9fb4b4f53631"
+  "generatedAt": "2026-11-29T00:52:10.212Z",
+  "buildVersion": "cc353730d17c"
 }

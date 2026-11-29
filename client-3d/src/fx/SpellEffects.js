@@ -127,6 +127,26 @@ function playKind(fx, recipe, payload) {
       fx.particles({ at, color, duration, count: 10, mode: 'up' });
       break;
     }
+    case 'chain': {
+      // Chain Lightning: caster -> primary target, then the engine-picked
+      // leaping bolts (payload.bolts grid squares) arc from the PRIMARY.
+      const bolts = (payload.bolts || []).map((b) => gridPos(b)).filter(Boolean);
+      if (from && firstTarget) {
+        fx.beam({ from, to: firstTarget, color, duration });
+        fx.burst({ at: firstTarget, color, duration: duration * 0.8, radius: 0.6 });
+      }
+      if (firstTarget) {
+        bolts.forEach((sq, i) => {
+          const at = fx.resolveWorld(sq, recipe.height ?? 0.7);
+          if (!at) return;
+          setTimeout(() => {
+            fx.beam({ from: firstTarget, to: at, color, duration: duration * 0.8 });
+            fx.burst({ at, color, duration: duration * 0.7, radius: 0.5 });
+          }, (Number(recipe.stagger) || 0.12) * i * 1000);
+        });
+      }
+      break;
+    }
     case 'teleport':
       fx.teleport({ from, to: firstTarget, color, duration });
       break;
@@ -155,10 +175,30 @@ async function playCombo(fx, recipe, payload) {
   }
 }
 
+function scheduleLingeringVfx(fx, payload) {
+  // Cosmetic aftermath (fireball scorch + flames): payload-driven, started
+  // as the blast decays and never awaited, so the action queue moves on.
+  try {
+    const cfg = payload && payload.lingering;
+    if (!cfg || String(cfg.kind || '').toLowerCase() !== 'fire') return;
+    if (typeof fx.lingeringFire !== 'function') return;
+    const cells = Array.isArray(payload.target_squares) && payload.target_squares.length
+      ? payload.target_squares
+      : targetsOf(payload);
+    if (!cells.length) return;
+    setTimeout(() => {
+      try {
+        fx.lingeringFire({ cells, seconds: Number(cfg.seconds) || 6 });
+      } catch { /* cosmetic */ }
+    }, 650);
+  } catch { /* cosmetic */ }
+}
+
 export function playSpellEffect(scene, name, payload = {}) {
   const fx = scene?.fx;
   if (!fx) return Promise.resolve();
   const recipe = recipeFor(name, payload);
+  scheduleLingeringVfx(fx, payload);
   if (recipe.kind === 'combo') {
     return playCombo(fx, recipe, payload).then(() => undefined);
   }

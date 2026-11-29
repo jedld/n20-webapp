@@ -3,6 +3,7 @@
 from flask import render_template
 
 from natural20.actions.use_item_action import UseItemAction
+from natural20.utils.action_restrictions import is_restricted
 from natural20.utils.action_bar import (
     TAB_ITEMS,
     TAB_SPELLS,
@@ -23,6 +24,56 @@ from .runtime_state import get_current_game, get_game_session
 def _entity_supports_spellcasting(entity):
   """True only for PCs/NPCs that prepare spells, not generic Entity subclasses."""
   return callable(getattr(entity, 'prepared_spells', None))
+
+
+def _concentration_info(entity):
+    """Display info for the entity's active concentration, or None.
+
+    ``entity.concentration`` holds whatever the spell registered (a Spell
+    object, an effect object, or a persistent zone). Pull the nicest label
+    available and snake-case-prettify it for the action bar panel.
+    """
+    effect = None
+    getter = getattr(entity, 'current_concentration', None)
+    if callable(getter):
+        try:
+            effect = getter()
+        except Exception:
+            effect = None
+    if effect is None:
+        effect = getattr(entity, 'concentration', None)
+    if effect is None:
+        return None
+
+    label = None
+    for candidate in (
+        getattr(effect, 'properties', {}).get('label')
+        if isinstance(getattr(effect, 'properties', None), dict) else None,
+        getattr(effect, 'spell_name', None),
+        getattr(effect, 'name', None),
+        getattr(effect, 'id', None),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            label = candidate.strip()
+            break
+    if not label:
+        try:
+            label = str(effect)
+        except Exception:
+            label = 'Concentration'
+    if '_' in label:
+        label = label.replace('_', ' ').title()
+    elif label.islower():
+        label = label.title()
+
+    effect_id = getattr(effect, 'id', None)
+    effect_id = str(effect_id) if isinstance(effect_id, str) else ''
+    if effect_id.replace('_', ' ').lower() == label.lower():
+        effect_id = ''  # redundant with the label
+    return {
+        'label': label,
+        'id': effect_id,
+    }
 
 
 def _filter_actions_for_inline_pickers(actions, *, inline_spells, inline_items):
@@ -95,8 +146,11 @@ def _action_template_context(entity, effective_battle, entity_map, is_dm, is_act
     if _entity_supports_spellcasting(entity) and not legendary_phase:
         castable_spells_by_level = entity.castable_spells_by_level(effective_battle)
     if hasattr(entity, 'usable_items') and not legendary_phase:
-        usable_items = list(entity.usable_items() or [])
-        usable_items.sort(key=lambda item: item.get('label') or item.get('name', ''))
+        # Gaseous Form / similar effects forbid object manipulation: hide
+        # the Use Item buttons entirely (the engine also blocks the action).
+        if not is_restricted(entity, 'interact'):
+            usable_items = list(entity.usable_items() or [])
+            usable_items.sort(key=lambda item: item.get('label') or item.get('name', ''))
     if hasattr(entity, 'class_and_level'):
         if getattr(entity, 'familiar', lambda: False)():
             entity_class_level = entity.owner.class_and_level()
@@ -152,6 +206,7 @@ def _action_template_context(entity, effective_battle, entity_map, is_dm, is_act
         'battle': effective_battle,
         'session': game_session,
         'map': entity_map,
+        'concentration': _concentration_info(entity),
         'interact_actions': interact_actions,
         'available_actions': other_actions,
         'common_actions': common_actions,

@@ -26,6 +26,10 @@
           {% if not tile['line_of_sight'] %}
             <div class="fog-of-war" style="width: {{ tile_size_px }}px; height: {{ tile_size_px }}px;"></div>
           {% endif %}
+          {% if tile.get('magical_darkness') and tile['line_of_sight'] %}
+            <div class="magical-darkness-cloud" aria-hidden="true"
+                 style="--darkness-seed: {{ (tile['x'] * 37 + tile['y'] * 53) % 7 }};"></div>
+          {% endif %}
           {% if tile['objects'] %}
             {% for obj in tile['objects'] %}
               <div class="object-container"
@@ -86,6 +90,9 @@
               {% endif %}
               {% if obj['wall_of_thorns_marker'] %}
                 <div class="wall-of-thorns-marker" aria-hidden="true"></div>
+              {% endif %}
+              {% if obj['wall_of_force_marker'] %}
+                <div class="wall-of-force-marker" aria-hidden="true"></div>
               {% endif %}
               {% if obj['silence_marker'] %}
                 <div class="silence-marker" aria-hidden="true"></div>

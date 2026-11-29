@@ -377,6 +377,36 @@ function seededRandom(seed) {
   };
 }
 
+// Wall of Force: an almost invisible pane of magical force filling the cell.
+// The per-square wall orientation is not part of the payload, so each square
+// renders as two crossed translucent sheets with a faint rim — enough to
+// make the barrier readable without pretending it is solid matter.
+const FORCE_SHEET_GEO = new THREE.PlaneGeometry(0.98, 1.45);
+let forceWallMat = null;
+
+function forceWallMaterial() {
+  if (!forceWallMat) {
+    forceWallMat = new THREE.MeshBasicMaterial({
+      color: 0xa8d4ff,
+      transparent: true,
+      opacity: 0.15,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+  }
+  return forceWallMat;
+}
+
+function addForceWall(group) {
+  const mat = forceWallMaterial();
+  for (const rotY of [0, Math.PI / 2]) {
+    const sheet = new THREE.Mesh(FORCE_SHEET_GEO, mat);
+    sheet.rotation.y = rotY;
+    sheet.position.y = 0.72;
+    group.add(sheet);
+  }
+}
+
 // Lava: a shallow molten pool with a glowing crust and a couple of hot
 // blobs. Geometry and materials are shared; blob placement is seeded from
 // the cell so the pool is stable across refreshes and varied per square.
@@ -673,6 +703,8 @@ export function addFixture(root, obj, mats, cellSize, opts = {}) {
     addBriar(group);
   } else if (kind === 'thorns') {
     addThorns(group, obj);
+  } else if (kind === 'force_wall') {
+    addForceWall(group);
   } else if (kind === 'lava') {
     // When the animated lava layer renders the surface (MapScene passes
     // lavaLayered), the fixture only contributes its glow light.

@@ -31,7 +31,13 @@ assets_bp = Blueprint('assets', __name__)
 
 
 def _resolve_map_background_path(game_session, filename):
-    """Find a campaign map background under assets/maps/ or assets/."""
+    """Find a map background under the campaign's assets/maps/, the campaign
+    assets dir, the bundled templates' assets/maps/ or the webapp's static
+    assets/maps/.
+
+    The template/bundled fallbacks let dynamically generated maps (pocket
+    dimensions, e.g. Rope Trick) reference shared backdrops such as
+    ``pocket_dimension.png`` without every campaign carrying a copy."""
     root = os.path.abspath(game_session.root_path)
     candidates = []
     basename, ext = os.path.splitext(filename)
@@ -44,10 +50,17 @@ def _resolve_map_background_path(game_session, filename):
         if alt not in candidates:
             candidates.append(alt)
 
-    search_dirs = (
+    search_dirs = [
         os.path.join(root, 'assets', 'maps'),
         os.path.join(root, 'assets'),
-    )
+    ]
+    try:
+        from natural20.yaml_loader import templates_root
+
+        search_dirs.append(str(templates_root() / 'assets' / 'maps'))
+    except Exception:
+        pass
+    search_dirs.append(str(webapp_static_root() / 'assets' / 'maps'))
     for name in candidates:
         for directory in search_dirs:
             full_path = os.path.join(directory, name)

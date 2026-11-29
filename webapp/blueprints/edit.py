@@ -109,6 +109,14 @@ def edit_session_mode():
     data = request.get_json(silent=True) or {}
     enabled = _parse_session_enabled(data)
     session["edit_mode"] = enabled
+    if not enabled:
+        # Leaving authoring mode: arm any pending on_map_load battle scripts
+        # (docs/BATTLE_SCRIPTS.md) so the scripted battle starts in play mode.
+        try:
+            from webapp.scripted_battles import arm_battle_scripts
+            arm_battle_scripts(get_current_game())
+        except Exception:
+            pass
     return jsonify({"success": True, "edit_mode": enabled})
 
 

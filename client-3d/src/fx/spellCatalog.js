@@ -57,6 +57,7 @@ export const SPELL_KEYS = [
   'mass_healing_word',
   'call_lightning',
   'call_lightning_bolt',
+  'chain_lightning',
   'sleet_storm',
   'shining_smite',
   'beacon_of_hope',
@@ -89,6 +90,7 @@ export const SPELL_KEYS = [
   'gust',
   'maze',
   'teleport',
+  'wall_of_force',
 ];
 
 export const ALIASES = {
@@ -130,6 +132,7 @@ export const ALIASES = {
   masshealingword: 'mass_healing_word',
   calllightning: 'call_lightning',
   calllightningbolt: 'call_lightning_bolt',
+  chainlightning: 'chain_lightning',
   sleetstorm: 'sleet_storm',
   shiningsmite: 'shining_smite',
   beaconofhope: 'beacon_of_hope',
@@ -147,6 +150,7 @@ export const ALIASES = {
   ensnaringstrike: 'ensnaring_strike',
   hailofthorns: 'hail_of_thorns',
   spikegrowth: 'spike_growth',
+  wallofforce: 'wall_of_force',
   magicweapon: 'magic_weapon',
   passwithouttrace: 'pass_without_trace',
   disguiseself: 'disguise_self',
@@ -186,6 +190,9 @@ const RECIPES = {
   },
   leomunds_tiny_hut: {
     kind: 'burst', color: 0x88c8ff, duration: 0.9, radius: 1.8, at: 'source',
+  },
+  wall_of_force: {
+    kind: 'area', color: 0xa8d4ff, duration: 1.1,
   },
   message: {
     kind: 'projectile', color: 0xddeeff, duration: 0.32, arc: 0.55,
@@ -261,7 +268,8 @@ const RECIPES = {
     kind: 'combo',
     steps: [
       { kind: 'projectile', color: 0xff7a1a, duration: 0.4, arc: 0.7, sfx: 'firebolt_fire' },
-      { kind: 'burst', color: 0xff4d00, duration: 0.7, radius: 1.8, useSquares: true, impactSfx: 'firebolt_impact' },
+      { kind: 'burst', color: 0xffdcae, duration: 0.3, radius: 2.6, sfx: 'firebolt_impact' },
+      { kind: 'burst', color: 0xff4d00, duration: 0.8, radius: 2.2, useSquares: true },
     ],
   },
   sleep: {
@@ -347,6 +355,12 @@ const RECIPES = {
   },
   call_lightning_bolt: {
     kind: 'burst', color: 0xd8ecff, duration: 0.55, radius: 1.1, fromAbove: true,
+    sfx: 'lightning_strike',
+  },
+  chain_lightning: {
+    // Caster -> primary, then the auto-leaping bolts (payload.bolts squares)
+    // arc from the primary; see the 'chain' case in SpellEffects.js.
+    kind: 'chain', color: 0xc8ebff, duration: 0.5, stagger: 0.14,
     sfx: 'lightning_strike',
   },
   sleet_storm: {

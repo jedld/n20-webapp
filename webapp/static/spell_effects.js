@@ -161,10 +161,87 @@
         const key = String(name).toLowerCase();
         const renderer = REGISTRY[key] || REGISTRY[(payload && payload.spell) ? String(payload.spell).toLowerCase() : ''];
         if (!renderer) return resolve();
+        // Cosmetic lingering aftermath (fireball scorch/flames): started
+        // alongside the blast but never queued — the action queue resolves
+        // with the main effect, the embers fade on their own.
+        scheduleLingeringVfx(payload);
         const ret = renderer(payload);
         if (ret && typeof ret.then === 'function') ret.then(resolve).catch(()=>resolve()); else resolve();
       } catch(e){ resolve(); }
     });
+  }
+
+  // Lingering post-blast fire: burnt decals + flickering flames on the
+  // footprint squares. Payload-driven (``lingering: {kind:'fire', seconds}``
+  // from the engine's AreaSaveSpell VFX extras), default >= 5 seconds.
+  function scheduleLingeringVfx(payload){
+    try {
+      const cfg = payload && payload.lingering;
+      if (!cfg || String(cfg.kind || '').toLowerCase() !== 'fire') return;
+      // Start once the blast flash is decaying (~650ms), then linger.
+      setTimeout(function(){
+        try { playLingeringFire(payload); } catch(e){ /* cosmetic */ }
+      }, 650);
+    } catch(e){ /* cosmetic */ }
+  }
+
+  function playLingeringFire(payload){
+    let cells = Array.isArray(payload && payload.target_squares) ? payload.target_squares : [];
+    let centers = cells.map(function(c){ return centerFromGridPos(c); }).filter(Boolean);
+    if (!centers.length) {
+      const c = centerFromGridPos(payload && payload.target_pos) ||
+                (payload && payload.target && typeof payload.target === 'string' ? centerOfEntity(payload.target) : null);
+      if (c) centers = [c];
+    }
+    if (!centers.length) return;
+    const seconds = Math.max(5, Number(payload.lingering && payload.lingering.seconds) || 6);
+    const tileSize = ($('.tiles-container').data('tile-size') || 64);
+    const { overlay, ctx, destroy } = createOverlay(1098);
+    const t0 = performance.now();
+    const dur = seconds * 1000;
+
+    function loop(now){
+      const t = Math.min(1, (now - t0) / dur);
+      const fade = 1 - t * t; // hold, then ease out at the end
+      ctx.clearRect(0, 0, overlay.width, overlay.height);
+      ctx.save();
+      centers.forEach(function(c, i){
+        // Burnt patch on the floor: charred radial blob with rim blotches.
+        const sr = tileSize * 0.6;
+        const sg = ctx.createRadialGradient(c.x, c.y, sr * 0.08, c.x, c.y, sr);
+        sg.addColorStop(0, `rgba(18,12,8,${(0.5 * (0.45 + 0.55 * fade)).toFixed(2)})`);
+        sg.addColorStop(0.6, `rgba(34,23,15,${(0.32 * (0.45 + 0.55 * fade)).toFixed(2)})`);
+        sg.addColorStop(1, 'rgba(28,18,12,0)');
+        ctx.fillStyle = sg;
+        ctx.beginPath(); ctx.arc(c.x, c.y, sr, 0, Math.PI * 2); ctx.fill();
+        for (let k = 0; k < 3; k++) {
+          const a = (i * 2.1 + k * 2.09);
+          const bx = c.x + Math.cos(a) * sr * 0.72;
+          const by = c.y + Math.sin(a) * sr * 0.72;
+          ctx.fillStyle = `rgba(22,15,10,${(0.28 * fade).toFixed(2)})`;
+          ctx.beginPath(); ctx.arc(bx, by, tileSize * 0.13, 0, Math.PI * 2); ctx.fill();
+        }
+        // Flickering flame tongues (fade out with the lingering window).
+        const time = now * 0.004 + i * 1.7;
+        ctx.globalCompositeOperation = 'screen';
+        for (let f = 0; f < 3; f++) {
+          const flick = 0.55 + 0.45 * Math.sin(time * (2.1 + f * 1.7) + f * 2.1);
+          const fr = tileSize * (0.12 + 0.1 * flick) * (0.35 + 0.65 * fade);
+          const fx = c.x + Math.sin(time * (1.3 + f)) * tileSize * 0.16;
+          const fy = c.y - tileSize * (0.05 + 0.16 * f) * flick;
+          const fg = ctx.createRadialGradient(fx, fy, 0, fx, fy, fr * 2.6);
+          fg.addColorStop(0, `rgba(255,238,150,${(0.8 * fade).toFixed(2)})`);
+          fg.addColorStop(0.45, `rgba(255,130,30,${(0.5 * fade).toFixed(2)})`);
+          fg.addColorStop(1, 'rgba(180,40,0,0)');
+          ctx.fillStyle = fg;
+          ctx.beginPath(); ctx.arc(fx, fy, fr * 2.6, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.globalCompositeOperation = 'source-over';
+      });
+      ctx.restore();
+      if (t < 1) requestAnimationFrame(loop); else destroy();
+    }
+    requestAnimationFrame(loop);
   }
 
   // Magic Missile: sequential darts with curved paths and small impact bursts
@@ -4552,6 +4629,86 @@
   register('call lightning', function(payload){ return play('call_lightning', payload); });
   register('call_lightning_bolt', function(payload){ return playLightningStrike(payload, false); });
 
+  // Chain Lightning: a jagged bolt from the caster to the primary target,
+  // then up to 3+ bolts leaping from the PRIMARY to each bolt square the
+  // engine picked (payload.bolts). The server payload carries source_pos,
+  // target (primary) and bolts so both clients draw the same arcs.
+  register('chain_lightning', function(payload){
+    return new Promise((resolve) => {
+      const src = (payload && payload.source_pos ? centerFromGridPos(payload.source_pos) : null)
+        || centerOfEntity(payload && payload.source);
+      const targets = ensureArray(payload && payload.target);
+      let primary = centerFromGridPos(payload && payload.target_pos)
+        || targets.map(centerOfEntity).filter(Boolean)[0] || null;
+      const bolts = ensureArray(payload && payload.bolts)
+        .map(centerFromGridPos).filter(Boolean);
+      if (!src || !primary) return resolve();
+      const tile = tilePx();
+      const { overlay, ctx, destroy } = createOverlay(1106);
+      // Pre-bake jagged polylines so arcs keep their shape while fading.
+      function jaggedPoints(x0, y0, x1, y1, jitter) {
+        const pts = [[x0, y0]];
+        const steps = 9;
+        for (let i = 1; i < steps; i++) {
+          const f = i / steps;
+          pts.push([x0 + (x1 - x0) * f + (Math.random() * 2 - 1) * jitter,
+                    y0 + (y1 - y0) * f]);
+        }
+        pts.push([x1, y1]);
+        return pts;
+      }
+      const arcLead = 220;   // caster -> primary
+      const arcGap = 110;    // stagger between leaping bolts
+      const arcLife = 420;   // how long each arc stays visible
+      const arcs = [];
+      arcs.push({ pts: jaggedPoints(src.x, src.y, primary.x, primary.y, tile * 0.32),
+                  start: 0, to: { x: primary.x, y: primary.y } });
+      bolts.forEach((b, i) => {
+        arcs.push({ pts: jaggedPoints(primary.x, primary.y, b.x, b.y, tile * 0.28),
+                    start: arcLead + arcGap * i, to: b });
+      });
+      const duration = arcs[arcs.length - 1].start + arcLife + 120;
+      const start = performance.now();
+      const draw = (now) => {
+        const elapsed = now - start;
+        ctx.clearRect(0, 0, overlay.width, overlay.height);
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        ctx.lineCap = 'round';
+        arcs.forEach((arc) => {
+          const t = (elapsed - arc.start) / arcLife;
+          if (t < 0 || t > 1) return;
+          const alpha = t < 0.15 ? 1 : (1 - t) * 1.1;
+          const flicker = (t < 0.3 && Math.random() < 0.25) ? 0.35 : 0;
+          ctx.beginPath();
+          arc.pts.forEach((p, i) => { if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
+          ctx.strokeStyle = rgba(200, 225, 255, Math.min(1, 0.55 * (alpha + flicker)));
+          ctx.lineWidth = 7;
+          ctx.stroke();
+          ctx.strokeStyle = rgba(255, 255, 255, Math.min(1, 0.95 * (alpha + flicker)));
+          ctx.lineWidth = 2.4;
+          ctx.stroke();
+          // Impact flash at the bolt's end.
+          const flash = Math.max(0, 1 - t * 2.2);
+          if (flash > 0) {
+            const r = tile * (0.35 + 0.7 * t);
+            const g = ctx.createRadialGradient(arc.to.x, arc.to.y, 0, arc.to.x, arc.to.y, r);
+            g.addColorStop(0, rgba(240, 248, 255, 0.8 * flash));
+            g.addColorStop(0.5, rgba(160, 200, 255, 0.4 * flash));
+            g.addColorStop(1, rgba(120, 160, 255, 0));
+            ctx.fillStyle = g;
+            ctx.beginPath(); ctx.arc(arc.to.x, arc.to.y, r, 0, Math.PI * 2); ctx.fill();
+          }
+        });
+        ctx.restore();
+        if (elapsed < duration) requestAnimationFrame(draw); else { destroy(); resolve(); }
+      };
+      requestAnimationFrame(draw);
+      setTimeout(() => { try { if (window.SFX && SFX.play) SFX.play('lightning_strike'); } catch(e){} }, arcLead);
+    });
+  });
+  register('chain lightning', function(payload){ return play('chain_lightning', payload); });
+
   // Sleet Storm: a grey squall rolls over the 40-ft radius and pelts it with sleet.
   register('sleet_storm', function(payload){
     return new Promise((resolve) => {
@@ -4724,6 +4881,7 @@
     ['ensnaring_strike', 'ensnaring strike', { color: [110, 190, 70], shatter: true, duration: 900, sfx: 'poison_spray_cast' }],
     ['hail_of_thorns', 'hail of thorns', { color: [150, 200, 90], rays: true, duration: 850, sfx: 'ice_knife_shatter' }],
     ['spike_growth', 'spike growth', { color: [120, 160, 60], rays: true, point: true, duration: 1100, sfx: 'poison_spray_cast' }],
+    ['wall_of_force', 'wall of force', { color: [170, 215, 255], ring: true, point: true, duration: 1300, sfx: 'shield_of_faith_start' }],
     ['silence', null, { color: [160, 170, 230], ring: true, point: true, duration: 1300 }],
     ['magic_weapon', 'magic weapon', { color: [170, 210, 255], rays: true, duration: 900, sfx: 'guidance_cast' }],
     ['pass_without_trace', 'pass without trace', { color: [120, 130, 150], ring: true, duration: 1100 }],

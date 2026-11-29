@@ -39,6 +39,13 @@ describe('spellCatalog', () => {
     expect(recipeFor('fireball').kind).toBe('combo');
   });
 
+  it('gives Chain Lightning a chain recipe (2D renderer parity)', () => {
+    expect(normalizeSpellKey('Chain Lightning')).toBe('chain_lightning');
+    expect(recipeFor('chain_lightning').kind).toBe('chain');
+    expect(recipeFor('chainlightning').kind).toBe('chain');
+    expect(recipeDuration(recipeFor('chain_lightning'))).toBeGreaterThan(0);
+  });
+
   it('covers the level 3 SRD spells and their persistent auras', () => {
     expect(normalizeSpellKey('Spirit Guardians')).toBe('spirit_guardians');
     expect(normalizeSpellKey('mass healing word')).toBe('mass_healing_word');

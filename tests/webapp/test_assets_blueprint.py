@@ -76,6 +76,24 @@ class TestAssetsBlueprint:
         assert full_path
         assert resolved_name == 'map_town_market_bg.jpg'
 
+    def test_resolve_map_background_path_falls_back_to_bundled_templates(self):
+        """Dynamically generated maps (pocket dimensions) reference bundled
+        backdrops like pocket_dimension.png without campaign copies."""
+        import tempfile
+
+        class FakeSession:
+            root_path = tempfile.gettempdir()
+
+        full_path, directory, resolved_name = _resolve_map_background_path(
+            FakeSession(),
+            'pocket_dimension.png',
+        )
+        assert full_path
+        assert resolved_name == 'pocket_dimension.png'
+        from natural20.yaml_loader import templates_root
+        assert os.path.normpath(directory) == os.path.normpath(
+            str(templates_root() / 'assets' / 'maps'))
+
     def test_resolve_map_preview_uses_map_background_image(self):
         campaign_root = os.path.abspath(
             os.path.join(os.path.dirname(__file__), '..', '..', '..', 'user_levels', 'wild_sheep_chase')

@@ -2634,6 +2634,11 @@ class GameManagement:
                 demote_battle_zones_to_environment(battle)
             except Exception:
                 self.logger.exception('Failed to demote battle zones to environment ticking')
+            try:
+                from webapp.scripted_battles import finish_scripted_battle
+                finish_scripted_battle(self, battle)
+            except Exception:
+                self.logger.exception('battle script on_battle_end hook failed')
         self.trigger_event('on_battle_end')
         self.dm_turn_hold = None
         self.set_current_battle(None)

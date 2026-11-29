@@ -10359,6 +10359,60 @@ $(document).ready(() => {
         });
         break;
       }
+      case "select_slider": {
+        closeCenterActionBar();
+        const field = param0.field || 'size';
+        const label = param0.label || 'Choose a size';
+        const unit = param0.unit || 'ft';
+        const min = Number(param0.min !== undefined ? param0.min : 0);
+        const max = Number(param0.max !== undefined ? param0.max : 100);
+        const step = Number(param0.step !== undefined ? param0.step : 5);
+        let value = Number(param0.default !== undefined ? param0.default : max);
+        const $modal = $(
+          '<div class="modal fade" id="select-slider-modal" tabindex="-1" role="dialog" aria-labelledby="select-slider-modal-label" aria-hidden="true">',
+        );
+        $modal.html(`
+          <div class="modal-dialog" role="document">
+            <div class="modal-content">
+              <div class="modal-header">
+                <h5 class="modal-title" id="select-slider-modal-label">${label}</h5>
+                <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+                  <span aria-hidden="times">&times;</span>
+                </button>
+              </div>
+              <div class="modal-body">
+                <div class="form-group">
+                  <input type="range" class="form-control-range" id="select-slider-input"
+                    min="${min}" max="${max}" step="${step}" value="${value}"
+                    style="width:100%">
+                  <div class="text-center mt-2"><strong id="select-slider-value">${value} ${unit}</strong></div>
+                </div>
+                <button type="button" class="btn btn-primary btn-block" id="select-slider-ok">Confirm</button>
+              </div>
+            </div>
+          </div>
+        `);
+        $("body").append($modal);
+        $modal.modal("show");
+        $modal.on("input", "#select-slider-input", function () {
+          value = Number($(this).val());
+          $modal.find("#select-slider-value").text(`${value} ${unit}`);
+        });
+        $modal.on("click", "#select-slider-ok", function () {
+          $modal.modal("hide");
+          const nextOpts = Object.assign({}, opts || {});
+          nextOpts[field] = value;
+          ajaxPost(
+            "/action",
+            { id: entity_uid, action, opts: nextOpts },
+            (response) => {
+              handleAction(entity_uid, action, nextOpts, coordsx, coordsy, response);
+            },
+            true,
+          );
+        });
+        break;
+      }
       case "select_cone":
         resetMouseMoveMode();
         $(".popover-menu").hide();

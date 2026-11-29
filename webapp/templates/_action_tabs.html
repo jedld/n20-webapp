@@ -1,8 +1,9 @@
-<div class="action-bar-tabs"
+<div class="action-bar-tabs{% if concentration %} has-concentration{% endif %}"
      data-entity-uid="{{ entity.entity_uid }}"
      data-default-tab="{{ action_bar_config.default_tab }}"
      data-tab-order='{{ action_bar_config.tab_order | tojson }}'
      data-favorites='{{ action_bar_config.favorites | tojson }}'>
+  <div class="action-bar-tabs-main">
   <nav class="action-bar-tab-nav" role="tablist" aria-label="Action categories">
     <button type="button" class="action-bar-tab-btn is-active" data-tab="common" role="tab" aria-selected="true">Common</button>
     <button type="button" class="action-bar-tab-btn" data-tab="all" role="tab" aria-selected="false">All</button>
@@ -82,18 +83,6 @@
             </button>
           </td>
         </tr>
-        {% endif %}
-        {% if entity.current_concentration() %}
-          {% set spell = entity.current_concentration().__str__() %}
-          <tr>
-            <td>
-              <button class="action-button concentration-effect" data-action-type="DropConcentrationAction" title="Concentration" style="position: relative; display: inline-block; width: 50px; height: 50px; border: 3px solid #8b0000; border-radius: 10px; background: rgba(139, 0, 0, 0.15); box-shadow: 0 0 5px rgba(139, 0, 0, 0.3); transition: all 0.2s ease;">
-                <img src="{{ url_for('static', filename='spells/spell_' + spell + '.png') }}" alt="{{ spell }}" style="width: 50px; height: 50px; position: absolute; top: 0; left: 0;">
-                <img src="{{ url_for('static', filename='red_x.png') }}" alt="X" class="overlay" style="position: absolute; top: 40; left: 40; width: 30px; height: 30px;">
-                <div style="position: absolute; top: -5px; right: -5px; width: 12px; height: 12px; background: #8b0000; border-radius: 50%; border: 2px solid white;"></div>
-              </button>
-            </td>
-          </tr>
         {% endif %}
         <tr class="action-bar-pinned-row" hidden></tr>
         </table>
@@ -276,4 +265,15 @@
       </table>
     </section>
   </div>
+  </div>
+  {% if concentration %}
+  <aside class="concentration-panel" title="Concentration">
+    <div class="concentration-panel-title">Concentration</div>
+    <div class="concentration-panel-spell">{{ concentration.label }}</div>
+    {% if concentration.id %}
+    <div class="concentration-panel-id">{{ concentration.id }}</div>
+    {% endif %}
+    <button type="button" class="action-button concentration-panel-dismiss" data-action-type="DropConcentrationAction" data-action-opts='{"action_type": "drop_concentration"}' title="End concentration on {{ concentration.label }}">Dismiss</button>
+  </aside>
+  {% endif %}
 </div>

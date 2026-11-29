@@ -277,6 +277,72 @@ export class FxRuntime {
     });
   }
 
+  /**
+   * Lingering post-blast fire (cosmetic): burnt floor decals + flickering
+   * flame tongues on each affected cell, fading over ``seconds``
+   * (at least 5). Payload-driven from AreaSaveSpell VFX extras
+   * (``lingering: {kind: 'fire', seconds}``); never blocks the action queue.
+   */
+  lingeringFire({ cells, color = 0xff7a1e, seconds = 6 } = {}) {
+    const ttl = Math.max(5, Number(seconds) || 6);
+    for (const cell of cells || []) {
+      const x = Array.isArray(cell) ? cell[0] : cell?.x;
+      const y = Array.isArray(cell) ? cell[1] : cell?.y;
+      if (!Number.isFinite(Number(x)) || !Number.isFinite(Number(y))) continue;
+      const c = cellCenter(x, y, this.map.cellSize);
+      const cs = this.map.cellSize;
+      // Charred patch on the floor.
+      const scorchMat = new THREE.MeshBasicMaterial({
+        color: 0x1a120c,
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const scorch = new THREE.Mesh(new THREE.CircleGeometry(cs * 0.42, 18), scorchMat);
+      scorch.rotation.x = -Math.PI / 2;
+      scorch.position.set(c.x, 0.05, c.z);
+      this.spawn(scorch, {
+        ttl,
+        update: (_obj, k) => { scorchMat.opacity = 0.55 * (1 - k * k); },
+      });
+      // Flickering flame tongues, out of sync per cell.
+      const group = new THREE.Group();
+      const flames = [];
+      for (let i = 0; i < 3; i += 1) {
+        const mat = new THREE.MeshBasicMaterial({
+          color: i === 0 ? color : 0xffd27a,
+          transparent: true,
+          opacity: 0.5,
+          depthWrite: false,
+        });
+        const flame = new THREE.Mesh(
+          new THREE.ConeGeometry(cs * 0.14, cs * 0.5, 6),
+          mat,
+        );
+        flame.position.set(
+          c.x + (i - 1) * cs * 0.2,
+          cs * 0.24,
+          c.z + ((i % 2) - 0.5) * cs * 0.16,
+        );
+        flame.userData.phase = (Number(x) + Number(y) * 0.7 + i) * 2.3;
+        group.add(flame);
+        flames.push({ flame, mat });
+      }
+      this.spawn(group, {
+        ttl: ttl * 0.9,
+        update: (_obj, k) => {
+          const fade = 1 - k * k;
+          for (const { flame, mat } of flames) {
+            const flicker = 0.6 + 0.4 * Math.sin(k * 24 + (flame.userData.phase || 0));
+            mat.opacity = 0.5 * fade * flicker;
+            flame.scale.y = 0.7 + 0.5 * flicker;
+          }
+        },
+      });
+    }
+  }
+
   particles({ at, color = 0x7cff9a, duration = 0.55, count = 18, mode = 'up' }) {
     if (!at) return;
     const positions = new Float32Array(count * 3);

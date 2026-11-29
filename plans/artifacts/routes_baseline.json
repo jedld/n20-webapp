@@ -1199,6 +1199,16 @@
     "rule": "/dialog_history"
   },
   {
+    "endpoint": "dm.battle_script",
+    "methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS",
+      "POST"
+    ],
+    "rule": "/dm/battle_script"
+  },
+  {
     "endpoint": "dm.dm_container_add",
     "methods": [
       "OPTIONS",

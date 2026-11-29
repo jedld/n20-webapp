@@ -57,6 +57,7 @@ export function fixtureKind(obj = {}) {
   if (typeName === 'lava' || name.includes('lava')) return 'lava';
   if (typeName === 'spike_growth_tile' || typeName === 'thorns') return 'thorns';
   if (typeName === 'wall_of_thorns_tile') return 'thorns';
+  if (typeName === 'wall_of_force_tile') return 'force_wall';
   if (typeName === 'overgrowth_tile' || typeName === 'overgrowth') return 'briar';
   if (typeName === 'healing_spirit_tile') return 'lamp';
   if (COVER_LEVELS.has(obj.cover)) return 'cover';
