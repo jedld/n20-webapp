@@ -425,7 +425,7 @@
     </style>
 
 </head>
-<body data-id="{{ entity.entity_uid }}" data-entity-class="{{ entity.__class__.__name__ }}" data-entity-race="{{ entity.race() | default('') | e }}" data-entity-klass="{{ (entity.class_and_level()[0][0] if entity.class_and_level() else '') | e }}" data-npc-sheet="{{ '1' if (is_npc_sheet | default(entity.is_npc())) else '0' }}" data-restricted="{{ '1' if restricted else '0' }}">
+<body data-id="{{ entity.entity_uid }}" data-entity-class="{{ entity.__class__.__name__ }}" data-entity-race="{{ entity.race() | default('') | e }}" data-entity-klass="{{ (entity.class_and_level()[0][0] if entity.class_and_level() else '') | e }}" data-sheet-background="{{ sheet_background | default('', true) | e }}" data-npc-sheet="{{ '1' if (is_npc_sheet | default(entity.is_npc())) else '0' }}" data-restricted="{{ '1' if restricted else '0' }}">
     {% set is_npc_sheet = is_npc_sheet if is_npc_sheet is defined else entity.is_npc() %}
     {% set can_manage_sheet = can_manage_sheet if can_manage_sheet is defined else ('dm' in role) %}
     <div class="sheet{% if is_npc_sheet %} sheet-npc{% if restricted %} sheet-npc-restricted{% endif %}{% endif %}">
@@ -2758,7 +2758,9 @@
         var entityRace = document.body.dataset.entityRace || '';
         var entityKlass = document.body.dataset.entityKlass || '';
 
-        if (!entityUid || !entityKlass) return;
+        // Server-resolved background URL (combo → class → race, only files
+        // that exist). The browser never probes missing images.
+        var serverBg = document.body.dataset.sheetBackground || '';
 
         function loadBg(url, label){
             if (!url) { overlay.style.display = 'none'; return; }
@@ -2768,19 +2770,26 @@
             img.src = url;
         }
 
-        // Try combo background first
-        var comboUrl = '/static/assets/class_race_backgrounds/' + entityKlass.replace(/\s+/g,'_').toLowerCase() + '_' + entityRace.replace(/\s+/g,'_').toLowerCase().replace(/[^a-z0-9_]/g,'') + '.webp';
+        if (serverBg) {
+            loadBg(serverBg);
+            return;
+        }
+        if (!entityUid || !entityKlass) return;
+
+        // Legacy client-side fallback (no server hint on this page). Static
+        // files are served from the app root, so paths start at /assets/.
+        var comboUrl = '/assets/class_race_backgrounds/' + entityKlass.replace(/\s+/g,'_').toLowerCase() + '_' + entityRace.replace(/\s+/g,'_').toLowerCase().replace(/[^a-z0-9_]/g,'') + '.webp';
         var imgTest = new Image();
         imgTest.onload = function(){ loadBg(comboUrl); };
         imgTest.onerror = function(){
             // Fallback to class background
-            var classUrl = '/static/assets/class_backgrounds/' + entityKlass.replace(/\s+/g,'_').toLowerCase() + '.webp';
+            var classUrl = '/assets/class_backgrounds/' + entityKlass.replace(/\s+/g,'_').toLowerCase() + '.webp';
             var img2 = new Image();
             img2.onload = function(){ loadBg(classUrl); };
             img2.onerror = function(){
                 // Fallback to race background
                 if (entityRace){
-                    var raceUrl = '/static/assets/race_backgrounds/' + entityRace.replace(/\s+/g,'_').toLowerCase().replace(/[^a-z0-9_]/g,'') + '.webp';
+                    var raceUrl = '/assets/race_backgrounds/' + entityRace.replace(/\s+/g,'_').toLowerCase().replace(/[^a-z0-9_]/g,'') + '.webp';
                     var img3 = new Image();
                     img3.onload = function(){ loadBg(raceUrl); };
                     img3.onerror = function(){ overlay.style.display = 'none'; };

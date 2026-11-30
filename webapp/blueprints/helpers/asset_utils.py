@@ -22,6 +22,36 @@ def bundled_asset_path(category: str, filename: str) -> Path | None:
     return path if path.is_file() else None
 
 
+def _background_slug(value: str | None) -> str:
+    import re
+
+    return re.sub(r'[^a-z0-9_]', '', str(value or '').replace(' ', '_').lower())
+
+
+def sheet_background_url(class_name: str | None = None,
+                         race_name: str | None = None) -> str | None:
+    """Pick the character-sheet header background for a class/race pair.
+
+    Same preference order as the old client-side probe (combo → class →
+    race), but resolved on the server against files that actually exist so
+    the browser never requests a missing image (404 noise). Static files are
+    served from the app root, so URLs start with ``/assets/``.
+    """
+    klass = _background_slug(class_name)
+    race = _background_slug(race_name)
+    candidates: list[tuple[str, str]] = []
+    if klass and race:
+        candidates.append(('class_race_backgrounds', f'{klass}_{race}.webp'))
+    if klass:
+        candidates.append(('class_backgrounds', f'{klass}.webp'))
+    if race:
+        candidates.append(('race_backgrounds', f'{race}.webp'))
+    for category, filename in candidates:
+        if bundled_asset_path(category, filename) is not None:
+            return f'/assets/{category}/{filename}'
+    return None
+
+
 def _templates_asset_path(category: str, filename: str) -> Path | None:
     from natural20.yaml_loader import templates_root
 

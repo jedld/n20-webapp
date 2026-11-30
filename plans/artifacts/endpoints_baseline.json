@@ -1428,6 +1428,26 @@
     "rule": "/tts/status"
   },
   {
+    "endpoint": "undo.undo_history",
+    "rule": "/undo/history"
+  },
+  {
+    "endpoint": "undo.undo_last",
+    "rule": "/undo/last"
+  },
+  {
+    "endpoint": "undo.undo_status",
+    "rule": "/undo/status"
+  },
+  {
+    "endpoint": "undo.undo_to",
+    "rule": "/undo/to"
+  },
+  {
+    "endpoint": "undo.undo_turn",
+    "rule": "/undo/turn"
+  },
+  {
     "endpoint": "unequip",
     "rule": "/unequip"
   },

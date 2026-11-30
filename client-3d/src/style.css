@@ -552,3 +552,48 @@ body.vtt-3d #zoom-level {
 .t3d-tm-status--error {
   color: #e08a7a;
 }
+
+/* ------------------------------------------------------------------ *
+ * Reaction windows (Counterspell, opportunity attacks, Shield, ...)   *
+ * The server fragment keeps its own radios + submit button.           *
+ * ------------------------------------------------------------------ */
+
+.vtt-3d-reaction-modal {
+  z-index: 90;
+}
+
+.vtt-3d-reaction-body img {
+  float: right;
+  margin: 0 0 8px 10px;
+  border-radius: 6px;
+}
+
+.vtt-3d-reaction-body label {
+  display: inline;
+  margin: 0 0 0 4px;
+  font-weight: 400;
+  color: #f4ead9;
+}
+
+.vtt-3d-reaction-body .btn {
+  margin-top: 10px;
+}
+
+.vtt-3d-reaction-pill {
+  position: fixed;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 91;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(228, 201, 149, 0.5);
+  background: #3a2415;
+  color: #f4ead9;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.vtt-3d-reaction-pill:hover {
+  background: #4a2f1c;
+}

@@ -6,6 +6,7 @@ import { isAttackTargeting, isMeleeRange, isTargetingStep, rangeFeet, targetingM
 import { pathReaches } from './input/movement.js';
 import { playAttackEffect, playSpellEffect } from './fx/SpellEffects.js';
 import { createObjectHud } from './scene/objectHud.js';
+import { createReactionPanel } from './ui/reactionPanel.js';
 import { initTokenModelPanel } from './ui/tokenModelPanel.js';
 
 const cfg = window.N20_3D || {};
@@ -152,6 +153,14 @@ async function main() {
   const scene = new MapScene(canvas);
   // dev/debug handle (console + automated tests): drive the scene directly
   window.n20vtt3d = { scene, client, get state() { return state; } };
+  // Reaction windows (Counterspell, opportunity attacks, Shield, ...): the
+  // engine halts mid-action until POST /reaction, so a prompt the 3D client
+  // never shows is a battle that waits forever.
+  const reactionPanel = createReactionPanel({
+    getReactionHtml: () => client.getReactionHtml(),
+    postReaction: (value) => client.postReaction(value),
+    onResolved: () => scheduleRefresh(60),
+  });
   const noteModal = document.getElementById('noteModal');
   const noteModalTitle = document.getElementById('noteModalTitle');
   const noteModalContent = document.getElementById('noteModalContent');
@@ -588,6 +597,40 @@ async function main() {
     }
   });
 
+  // One end-turn request at a time. The action bar only re-renders on the
+  // socket 'turn' event, so rapid repeat clicks used to post several /end_turn
+  // calls and end the *next* combatants' turns as well.
+  let endTurnInFlight = false;
+
+  async function requestEndTurn(btn) {
+    if (endTurnInFlight) return;
+    endTurnInFlight = true;
+    if (btn) btn.disabled = true;
+    hideActionBar();
+    resetMode();
+    try {
+      const result = await client.postEndTurn();
+      const body = (result && result.body) || {};
+      if (result && !result.ok) {
+        const message = body.message || body.error;
+        if (message) setStatus(message);
+        if (result.status === 409) {
+          // Usually an open reaction window (Counterspell, Shield, an
+          // opportunity attack): show it, or combat waits on a prompt nobody
+          // was given.
+          await reactionPanel.refresh().catch(() => {});
+        }
+      }
+    } catch (err) {
+      console.error(err);
+      setStatus('Could not end the turn');
+    } finally {
+      if (btn) btn.disabled = false;
+      endTurnInFlight = false;
+      scheduleRefresh(80);
+    }
+  }
+
   async function openActions(entity) {
     hideActionBar();
     try {
@@ -621,10 +664,7 @@ async function main() {
         btn.addEventListener('click', async (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
-          hideActionBar();
-          resetMode();
-          await client.postEndTurn();
-          scheduleRefresh(80);
+          await requestEndTurn(btn);
         });
       });
     } catch (err) {
@@ -1212,6 +1252,17 @@ async function main() {
       scheduleRefresh(120);
       return;
     }
+    if (type === 'reaction') {
+      // A reaction window just opened (Counterspell, opportunity attack, ...).
+      // The fragment itself says whether this viewer has options or is only
+      // waiting on somebody else.
+      reactionPanel.refresh().catch(() => {});
+      return;
+    }
+    if (type === 'dismiss_reaction') {
+      reactionPanel.close();
+      return;
+    }
     if (type === 'turn' || type === 'initiative' || type === 'focus') {
       const uid = data.message?.entity_uid || data.entity_uid || data.message?.id;
       if (uid) scene.focusEntity(uid);
@@ -1220,6 +1271,9 @@ async function main() {
 
   setStatus('Loading map…');
   await refreshMap();
+  // A window may already be open (page reloaded mid-combat, or the socket
+  // event was missed). Empty fragment = nothing pending.
+  reactionPanel.refresh().catch(() => {});
 }
 
 main().catch((err) => {

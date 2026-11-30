@@ -1,6 +1,6 @@
 """Action bar rendering helpers for /actions and /actions/batch."""
 
-from flask import render_template
+from flask import render_template, session
 
 from natural20.actions.use_item_action import UseItemAction
 from natural20.utils.action_restrictions import is_restricted
@@ -17,7 +17,7 @@ from natural20.utils.merchant import is_merchant
 
 from .auth_utils import user_role
 from .instruction_follow import instruction_available
-from .template_globals import entity_owners
+from .template_globals import controller_of, entity_owners
 from .runtime_state import get_current_game, get_game_session
 
 
@@ -201,12 +201,22 @@ def _action_template_context(entity, effective_battle, entity_map, is_dm, is_act
             except Exception:
                 continue
 
+    # Whether this viewer may hand back this entity's turn (mirrors the
+    # /end_turn authorization, so the button is never shown when clicking it
+    # would be rejected).
+    can_end_turn = False
+    try:
+        can_end_turn = bool(is_dm or controller_of(entity.entity_uid, session.get('username')))
+    except Exception:
+        can_end_turn = False
+
     return {
         'entity': entity,
         'battle': effective_battle,
         'session': game_session,
         'map': entity_map,
         'concentration': _concentration_info(entity),
+        'can_end_turn': can_end_turn,
         'interact_actions': interact_actions,
         'available_actions': other_actions,
         'common_actions': common_actions,

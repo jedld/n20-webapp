@@ -69,6 +69,7 @@ from webapp.blueprints.helpers.pvp import autofill_pvp_battle_turn_order, pvp_te
 from webapp.blueprints.merchant import merchant_bp
 from webapp.blueprints.navigation import navigation_bp
 from webapp.blueprints.notebook import notebook_bp
+from webapp.blueprints.undo_bp import undo_bp
 from webapp.blueprints.socketio_handlers import register_socketio_handlers
 from webapp.entity_rag_handler import EntityRAGHandler
 from webapp.game_context import GameContextProvider
@@ -233,6 +234,15 @@ event_manager.standard_cli()
 
 game_session = GameSession.Session(LEVEL, event_manager=event_manager)
 game_session.render_for_text = False
+
+# Deterministic dice for real play (see docs/UNDO_SYSTEM.md): reseed the RNG
+# at every combat turn start so an undo followed by the same choices replays
+# identical rolls. Enabled by default here; campaigns opt out with
+# ``dice_seed: false`` or pin a reproducible base with ``dice_seed: <int>``.
+if getattr(game_session, 'dice_seed', None) is None:
+    if 'dice_seed' not in (game_session.game_properties or {}):
+        import os as _os
+        game_session.dice_seed = int.from_bytes(_os.urandom(4), 'little')
 
 from webapp.tts.preferences import refresh_campaign_delivery_mode
 
@@ -425,7 +435,7 @@ register_globals(
 
 register_template_globals(app)
 
-for blueprint in (assets_bp, auth_bp, ai_bp, navigation_bp, character_bp, battle_bp, dm_bp, edit_bp, merchant_bp, client_3d_bp, notebook_bp):
+for blueprint in (assets_bp, auth_bp, ai_bp, navigation_bp, character_bp, battle_bp, dm_bp, edit_bp, merchant_bp, client_3d_bp, notebook_bp, undo_bp):
     app.register_blueprint(blueprint)
 
 register_effect_listeners(_record_narration_for_pcs)
@@ -3599,14 +3609,22 @@ def handle_reaction():
         return jsonify(error="No reaction expected"), 400
     entity, handler, generator, valid_actions_str = current_game.waiting_for_reaction_input()
 
+    from natural20 import undo as _undo_journal
+
+    def _resend_reaction(handler, chosen):
+        with _undo_journal.transaction(
+                kind='action', label='reaction',
+                token=('action', str(handler.action.uid))):
+            handler.send(chosen)
+
     if reaction_id == 'no-reaction':
-        handler.send(None)
+        _resend_reaction(handler, None)
     else:
         for _, _, action in valid_actions_str:
             print(f"action {action.uid} == reaction {reaction_id}")
             if str(action.uid) == reaction_id:
                 print(f"selected action {action}")
-                handler.send(action)
+                _resend_reaction(handler, action)
                 break
     current_game.clear_reaction_input()
     try:

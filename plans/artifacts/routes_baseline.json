@@ -2887,6 +2887,48 @@
     "rule": "/turn_order"
   },
   {
+    "endpoint": "undo.undo_history",
+    "methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "rule": "/undo/history"
+  },
+  {
+    "endpoint": "undo.undo_last",
+    "methods": [
+      "OPTIONS",
+      "POST"
+    ],
+    "rule": "/undo/last"
+  },
+  {
+    "endpoint": "undo.undo_status",
+    "methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "rule": "/undo/status"
+  },
+  {
+    "endpoint": "undo.undo_to",
+    "methods": [
+      "OPTIONS",
+      "POST"
+    ],
+    "rule": "/undo/to"
+  },
+  {
+    "endpoint": "undo.undo_turn",
+    "methods": [
+      "OPTIONS",
+      "POST"
+    ],
+    "rule": "/undo/turn"
+  },
+  {
     "endpoint": "dm.undo_delete_entity",
     "methods": [
       "OPTIONS",

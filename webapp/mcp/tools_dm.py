@@ -697,6 +697,81 @@ def register(registry: ToolRegistry) -> None:
 
     @tool(
         registry,
+        name='dm.undo',
+        description='Takeback / action reversal over the live world state (in-memory undo '
+                    'journal, not save states). op=list: recent undoable steps with their seq '
+                    'numbers. op=last: undo the most recent world-changing step (one action, '
+                    'including everything it triggered). op=turn: rewind the running battle to '
+                    'the exact moment the current combatant\'s turn began (their actions, other '
+                    'reactions to them, all rewound; start-of-turn tick stays applied). '
+                    'op=to: roll back until the step with the given seq is the newest kept one. '
+                    'Undos are refused while a reaction window or the game loop is mid-turn.',
+        input_schema={
+            'type': 'object',
+            'properties': {
+                'op': {'type': 'string', 'enum': ['list', 'last', 'turn', 'to']},
+                'seq': {'type': 'integer', 'description': 'For op=to: keep this seq and older applied.'},
+            },
+        },
+        category='dm',
+    )
+    def undo(context: MCPContext, op: str = 'last', seq: Optional[int] = None):
+        from natural20 import undo as journal
+        game = context.current_game
+        journal_obj = journal.get_journal()
+
+        if op == 'list':
+            battle = game.get_current_battle()
+            return {
+                'history': journal_obj.history(limit=50),
+                'oldest_seq': journal_obj.oldest_seq(),
+                'limit': journal_obj.limit,
+                'enabled': journal_obj.enabled,
+                'current_turn': (str(battle.current_turn().entity_uid)
+                                 if battle and battle.current_turn() else None),
+                'round': getattr(battle, 'round', None),
+            }
+
+        battle = game.get_current_battle()
+        busy = bool(getattr(game, 'waiting_for_reaction', False)) or game.is_game_loop_running()
+        if battle is not None and getattr(battle, 'legendary_phase', None):
+            busy = True
+        if busy:
+            raise tool_error('Undo is unavailable while the game loop or a reaction window is open.')
+
+        if op == 'last':
+            result = journal_obj.undo_last()
+        elif op == 'turn':
+            if battle is None or not getattr(battle, 'started', False):
+                raise tool_error('No battle in progress.')
+            result = journal_obj.rewind_to_turn_start(battle)
+            if result.get('status') == 'no_anchor':
+                raise tool_error('Turn history is no longer rewindable (outside the undo window).')
+        elif op == 'to':
+            if seq is None:
+                raise tool_error('op=to requires seq')
+            oldest = journal_obj.oldest_seq()
+            if oldest is not None and int(seq) < oldest:
+                raise tool_error(f'That far back is outside the undo window (oldest step is {oldest}).')
+            result = journal_obj.undo_to(int(seq))
+        else:
+            raise tool_error(f'Unknown op {op!r}')
+
+        if result.get('status') == 'empty':
+            return {'status': 'empty', 'message': 'Nothing to undo'}
+
+        if battle is not None:
+            try:
+                battle.resync_turn_dice()
+            except Exception:
+                pass
+        undone = result.get('undone', [])
+        context.log_dm(f"DM undo ({op}): rewound {len(undone)} step(s)")
+        context.emit_refresh()
+        return result
+
+    @tool(
+        registry,
         name='dm.teleport',
         description='Teleport an entity to (x, y) on its current map (or `map_name` if given). '
                     'Bypasses pathing/initiative; use `actions.move` for in-battle movement.',

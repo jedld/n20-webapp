@@ -11328,10 +11328,37 @@ $(document).ready(() => {
     enqueueTileRefresh({ is_setup: !!battle_setup });
   });
 
+  /**
+   * End the current turn, once. The turn dock / action bar only re-render when
+   * the socket 'turn' event lands, so rapid repeat clicks used to fire several
+   * /end_turn posts and end the *next* combatants' turns as well. One request
+   * is in flight at a time; the server rejects repeats too.
+   */
+  let endTurnInFlight = false;
+  function requestEndTurn($button) {
+    if (endTurnInFlight) return;
+    endTurnInFlight = true;
+    const wasDisabled = !!($button && $button.prop("disabled"));
+    if ($button && $button.length) $button.prop("disabled", true);
+    const done = () => {
+      endTurnInFlight = false;
+      if ($button && $button.length && !wasDisabled) $button.prop("disabled", false);
+    };
+    ajaxPost("/end_turn", {}, () => {
+      done();
+      // Rebuild the dock now: it must show the new turn's controls (or
+      // "Waiting for ..." for everyone else), not a stale End Turn button.
+      try { refreshTurn(); } catch (e) { /* socket 'turn' event covers this */ }
+    }, false, (jqXHR) => {
+      done();
+      reportEndTurnBlocked(jqXHR);
+      // The click may have raced the turn change; drop the stale button.
+      try { refreshTurn(); } catch (e) { /* ignore */ }
+    });
+  }
+
   $(".game-turn-container").on("click", "#player-end-turn", function () {
-    ajaxPost("/end_turn", {}, (data) => {
-      // Optionally hide game turn container
-    }, false, (jqXHR) => reportEndTurnBlocked(jqXHR));
+    requestEndTurn($(this));
   });
 
   $(".game-turn-container").on("click", "#resource-pools-toggle", function () {
@@ -11354,11 +11381,11 @@ $(document).ready(() => {
         return;
       }
     }
-    ajaxPost("/end_turn", {}, (data) => {
-      //hide actions
-      $(".popover-menu").hide();
-      closeCenterActionBar();
-    }, false, (jqXHR) => reportEndTurnBlocked(jqXHR));
+    const $button = $(this);
+    requestEndTurn($button);
+    //hide actions
+    $(".popover-menu").hide();
+    closeCenterActionBar();
   });
 
   /**

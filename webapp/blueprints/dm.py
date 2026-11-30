@@ -25,6 +25,7 @@ from natural20.web.web_controller import WebController
 from .ai import DM_AI_CHAT_SESSION_KEY
 from .helpers.auth_utils import user_role
 from .helpers.entity_delete_undo import remove_entity_with_undo, undo_entity_delete
+from .helpers.undo_tx import as_undo_step
 from .helpers.npc_spawner_utils import (
     build_available_npc_entry,
     enrich_npc_spawner_entries,
@@ -584,6 +585,7 @@ def get_available_objects():
         return jsonify(error=f'Failed to load objects: {str(e)}'), 500
 
 @dm_bp.route('/spawn_npc', methods=['POST'])
+@as_undo_step('dm_spawn_npc')
 def spawn_npc():
     """Spawn an NPC at the specified coordinates"""
     # Check if user is DM
@@ -687,6 +689,7 @@ def campaign_library_admin():
     return jsonify(status='ok', **result)
 
 @dm_bp.route('/spawn_object', methods=['POST'])
+@as_undo_step('dm_spawn_object')
 def spawn_object():
     """Spawn an object at the specified coordinates"""
     # Check if user is DM
@@ -892,6 +895,7 @@ def spawn_pc_token(current_game, game_session, target_map, entity_uid, x, y, she
 
 
 @dm_bp.route('/move_entity', methods=['POST'])
+@as_undo_step('dm_move_entity_step')
 def move_entity():
     """Move an existing entity, or spawn a PC token from its sheet when dragging
     a not-yet-placed PC from the DM tray onto the map."""
@@ -1103,6 +1107,7 @@ def update_npc_default_controller():
 
 
 @dm_bp.route('/add', methods=['GET'])
+@as_undo_step('dm_add_combatant')
 def add():
     battle_map = get_current_game().get_map_for_user(session['username'])
     battle = get_current_game().get_current_battle()
@@ -1168,6 +1173,7 @@ def add():
 
 
 @dm_bp.route('/remove_from_battle', methods=['POST'])
+@as_undo_step('dm_remove_combatant')
 def remove_from_battle():
     """DM-only: remove an entity from the active battle's initiative without
     removing it from the map. The entity becomes a non-participant again and
@@ -1247,6 +1253,7 @@ def seek():
 
 
 @dm_bp.route('/unequip', methods=['POST'])
+@as_undo_step('dm_unequip')
 def unequip():
     game = get_current_game()
     battle_map = game.get_map_for_user(session['username'])
@@ -1264,6 +1271,7 @@ def unequip():
     return jsonify(error="Entity not found"), 404
 
 @dm_bp.route('/equip', methods=['POST'])
+@as_undo_step('dm_equip')
 def equip():
     game = get_current_game()
     battle_map = game.get_map_for_user(session['username'])
@@ -1288,6 +1296,7 @@ def equip():
 
 
 @dm_bp.route('/attunement', methods=['POST'])
+@as_undo_step('dm_attunement')
 def attunement():
     """Attune to / end attunement to / cancel a pending change for a magic item.
 
@@ -1534,6 +1543,7 @@ def dm_inventory_get():
 
 
 @dm_bp.route('/dm/inventory/add', methods=['POST'])
+@as_undo_step('dm_inventory_add')
 def dm_inventory_add():
     """DM: add an item (by catalog name) to an entity's inventory."""
     if 'dm' not in user_role():
@@ -1581,6 +1591,7 @@ def dm_inventory_add():
 
 
 @dm_bp.route('/dm/inventory/remove', methods=['POST'])
+@as_undo_step('dm_inventory_remove')
 def dm_inventory_remove():
     """DM: remove (or decrement) an item from an entity's inventory."""
     if 'dm' not in user_role():
@@ -1664,6 +1675,7 @@ def dm_container_contents():
 
 
 @dm_bp.route('/dm/container/add', methods=['POST'])
+@as_undo_step('dm_container_add')
 def dm_container_add():
     """DM: add an item to a container."""
     if 'dm' not in user_role():
@@ -1708,6 +1720,7 @@ def dm_container_add():
 
 
 @dm_bp.route('/dm/container/remove', methods=['POST'])
+@as_undo_step('dm_container_remove')
 def dm_container_remove():
     """DM: remove an item from a container."""
     if 'dm' not in user_role():
@@ -1796,6 +1809,7 @@ def usable_items():
     })
 
 @dm_bp.route('/update_group', methods=['POST'])
+@as_undo_step('dm_update_group')
 def update_group():
     if not request.is_json:
         return jsonify(error='Request must be JSON'), 400
@@ -1933,6 +1947,7 @@ def xp_summary():
 
 
 @dm_bp.route('/award_xp', methods=['POST'])
+@as_undo_step('dm_award_xp')
 def award_xp():
     """Award campaign XP to one, many, or all player characters."""
     if 'dm' not in user_role():
@@ -1972,6 +1987,7 @@ def award_xp():
 
 
 @dm_bp.route('/award_encounter_xp', methods=['POST'])
+@as_undo_step('dm_award_encounter_xp')
 def award_encounter_xp():
     """Award XP from defeated NPCs, split across selected/all PCs by default."""
     if 'dm' not in user_role():
@@ -2026,6 +2042,7 @@ def award_encounter_xp():
 
 
 @dm_bp.route('/grant_level_up', methods=['POST'])
+@as_undo_step('dm_grant_level_up')
 def grant_level_up():
     """DM-gated progression: grant level-up permissions to PCs."""
     if 'dm' not in user_role():
@@ -2075,6 +2092,7 @@ def grant_level_up():
 
 
 @dm_bp.route('/grant_event_level_up', methods=['POST'])
+@as_undo_step('dm_grant_event_level_up')
 def grant_event_level_up():
     """Event-gated progression: trigger a configured campaign level-up event."""
     if 'dm' not in user_role():
@@ -2120,6 +2138,7 @@ def grant_event_level_up():
 
 
 @dm_bp.route('/update_hp', methods=['POST'])
+@as_undo_step('dm_update_hp')
 def update_hp():
     """Update HP values for an entity (DM only)."""
     if 'dm' not in user_role():
@@ -2199,6 +2218,7 @@ def update_hp():
 
 
 @dm_bp.route('/update_inspiration', methods=['POST'])
+@as_undo_step('dm_update_inspiration')
 def update_inspiration():
     """Grant or spend Inspiration / Heroic Inspiration (DM only)."""
     if 'dm' not in user_role():
@@ -2240,6 +2260,7 @@ def update_inspiration():
         return jsonify({'success': False, 'error': f'Failed to update inspiration: {str(e)}'}), 500
 
 @dm_bp.route('/update_action_resources', methods=['POST'])
+@as_undo_step('dm_update_action_resources')
 def update_action_resources():
     """Update action resources for an entity during battle (DM only)."""
     if 'dm' not in user_role():
@@ -2326,6 +2347,7 @@ def update_action_resources():
 
 
 @dm_bp.route('/update_resource_pool', methods=['POST'])
+@as_undo_step('dm_update_resource_pool')
 def update_resource_pool():
     """Update an entity ResourcePool (DM only), e.g. superiority dice."""
     if 'dm' not in user_role():
@@ -2384,6 +2406,7 @@ def update_resource_pool():
 
 
 @dm_bp.route('/update_spell_slots', methods=['POST'])
+@as_undo_step('dm_update_spell_slots')
 def update_spell_slots():
     """Update spell slots for an entity (DM only)."""
     if 'dm' not in user_role():
@@ -2612,6 +2635,7 @@ def rest_preview():
 
 
 @dm_bp.route('/rest', methods=['POST'])
+@as_undo_step('dm_rest')
 def take_rest():
     """Run a short or long rest for an entity."""
     if not session.get('username'):
@@ -2815,6 +2839,7 @@ def admin_npc_long_rest_simulation():
 
 
 @dm_bp.route('/dm_move_entity', methods=['POST'])
+@as_undo_step('dm_drag_move_entity')
 def dm_move_entity():
     """Move an entity to a specific position (DM only)."""
     if 'dm' not in user_role():

@@ -1,6 +1,7 @@
 {
   "files": {
     "ai_config.js": "ai_config.min.js",
+    "battle_scripts.js": "battle_scripts.min.js",
     "combat-log.js": "combat-log.min.js",
     "dm_notes.js": "dm_notes.min.js",
     "edit_mode.js": "edit_mode.min.js",
@@ -35,12 +36,13 @@
   },
   "versions": {
     "ai_config.min.js": "aca1d50a38",
+    "battle_scripts.min.js": "7da62e466a",
     "combat-log.min.js": "a8e282849c",
     "dm_notes.min.js": "a9c23e4e5d",
     "edit_mode.min.js": "b090b7d8bc",
     "edit_properties.min.js": "9567e2667f",
     "effects.min.js": "6b152b276a",
-    "engine.min.js": "346f4f0d95",
+    "engine.min.js": "68f12b89ff",
     "grapple_links.min.js": "8c0dfdfd0a",
     "inert-polyfill.min.js": "fcce9c44c6",
     "map_annotations_edit.min.js": "a395fef84a",
@@ -67,6 +69,6 @@
     "sheet.min.css": "e203710971",
     "styles.min.css": "97a5b7aa66"
   },
-  "generatedAt": "2026-11-29T00:52:10.212Z",
-  "buildVersion": "cc353730d17c"
+  "generatedAt": "2026-11-29T18:09:03.217Z",
+  "buildVersion": "d0110e7f160c"
 }

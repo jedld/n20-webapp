@@ -894,6 +894,7 @@ def _all_usernames():
 
 def render_info_page(entity, battle=None):
     """Render ``info.html.jinja`` with NPC stat-block access flags."""
+    from webapp.blueprints.helpers.asset_utils import sheet_background_url
     from webapp.blueprints.helpers.auth_utils import user_role
 
     role = user_role()
@@ -902,6 +903,15 @@ def render_info_page(entity, battle=None):
     view_stats = (not is_npc) or can_view_npc_stat_block(entity, role=role, username=username)
     manage = (not is_npc) or can_manage_npc_sheet(entity, role=role, username=username)
     npc_block = build_npc_stat_block(entity) if is_npc and view_stats else None
+    # Resolve the sheet-header background (combo → class → race) against files
+    # that exist so the browser never probes a missing image.
+    sheet_bg = None
+    try:
+        classes = entity.class_and_level() or []
+        klass = classes[0][0] if classes else ''
+        sheet_bg = sheet_background_url(klass, entity.race())
+    except Exception:
+        sheet_bg = None
     return render_template(
         'info.html.jinja',
         entity=entity,
@@ -913,6 +923,7 @@ def render_info_page(entity, battle=None):
         npc_has_spells=bool(npc_block and npc_block.get('spellcasting')),
         role=role,
         all_users=_all_usernames(),
+        sheet_background=sheet_bg,
     )
 
 

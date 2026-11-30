@@ -634,6 +634,9 @@ class GameManagement:
         self._game_loop_task_running = False
         self._game_loop_task_token = 0
         self._game_loop_task_started = 0.0
+        # True while one /end_turn transition (end turn -> next initiative slot)
+        # is in flight; see try_begin_turn_transition.
+        self._turn_transition_in_flight = False
         # Monotonic marker for map-render-affecting state changes.
         # /update responses can be safely reused while this epoch is unchanged.
         self._render_epoch = 0
@@ -1437,6 +1440,34 @@ class GameManagement:
     def game_loop_task_running(self) -> bool:
         with self._game_loop_task_guard:
             return self._game_loop_task_running
+
+    def is_game_loop_running(self) -> bool:
+        """Public alias used by the takeback endpoints (undo is refused while
+        the loop holds live generators over half-resolved actions)."""
+        return self.game_loop_task_running()
+
+    def try_begin_turn_transition(self) -> bool:
+        """Claim the single slot that ends the current turn (``/end_turn``).
+
+        Ending a turn advances initiative and hands play to the game loop, so a
+        repeat request (double-clicked button, retried POST, a second browser
+        tab) used to end the *next* combatant's turn as well — letting one
+        player skip everybody else's turns. The claim fails while another
+        turn-ending transition or game-loop task is already in flight, so only
+        one transition can be running at a time. A wedged loop task (see
+        ``_game_loop_task_appears_stale``) never leaves the button locked.
+        """
+        with self._game_loop_task_guard:
+            if getattr(self, '_turn_transition_in_flight', False):
+                return False
+            if self._game_loop_task_running and not self._game_loop_task_appears_stale():
+                return False
+            self._turn_transition_in_flight = True
+            return True
+
+    def end_turn_transition(self) -> None:
+        """Release the turn-ending slot claimed by ``try_begin_turn_transition``."""
+        self._turn_transition_in_flight = False
 
     def emit_post_game_loop_updates(self, *, battle_start: bool = False) -> None:
         battle = self.get_current_battle()
@@ -2595,6 +2626,13 @@ class GameManagement:
             self.battle_map = self._starting_battle_map(new_session)
         self.maps = new_maps
         # Do not mutate the save list on load; keep history intact
+        # A load swaps in brand-new world objects: the in-memory undo journal
+        # refers to the pre-load objects and must not survive it.
+        try:
+            from natural20 import undo as _undo
+            _undo.clear_journal()
+        except Exception:
+            pass
 
         # Restore combat log if a log file exists alongside the save
         import json
@@ -2940,15 +2978,23 @@ class GameManagement:
             if not acquired:
                 map_lock.acquire()
             try:
-                action.resolve(self.game_session, action_battle_map)
-                # Use cached subclass list to avoid repeated runtime introspection.
-                from natural20.action import get_action_subclasses
-                _action_subclasses = get_action_subclasses()
-                for item in list(action.result):
-                    for klass in _action_subclasses:
-                        other_results = klass.apply(None, item, session=self.game_session)
-                        if isinstance(other_results, list):
-                            action.result.extend(other_results)
+                # Out-of-battle actions run resolve/apply here instead of
+                # Battle.action/commit, so open the undo transaction at this
+                # level (same action token as any later commit stage).
+                from natural20 import undo as _journal
+                _undo_token = ('action', str(getattr(action, 'uid', None) or id(action)))
+                with _journal.transaction(kind='action', label=str(action),
+                                          token=_undo_token,
+                                          actor=getattr(action, 'source', None)):
+                    action.resolve(self.game_session, action_battle_map)
+                    # Use cached subclass list to avoid repeated runtime introspection.
+                    from natural20.action import get_action_subclasses
+                    _action_subclasses = get_action_subclasses()
+                    for item in list(action.result):
+                        for klass in _action_subclasses:
+                            other_results = klass.apply(None, item, session=self.game_session)
+                            if isinstance(other_results, list):
+                                action.result.extend(other_results)
                 # handle game time for out of battle actions
                 if isinstance(action.source, PlayerCharacter):
                     from natural20.actions.move_action import MoveAction

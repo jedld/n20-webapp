@@ -257,32 +257,71 @@ def start_battle_with_initiative():
     return jsonify(status='ok', game_loop='scheduled' if scheduled else 'already_running')
 
 
+def _may_end_turn_for(entity_uid, username):
+    """True when this session may hand back ``entity_uid``'s turn.
+
+    Only the combatant's own controllers may end its turn (the DM always can).
+    Without this gate ``/end_turn`` ends *whatever* turn is current, so any
+    logged-in player could spam the button and burn through every other
+    combatant's turns one click at a time.
+    """
+    if 'dm' in user_role():
+        return True
+    return controller_of(entity_uid, username)
+
+
 @battle_bp.route('/end_turn', methods=['POST'])
 def end_turn():
-    battle = get_current_game().get_current_battle()
+    game = get_current_game()
+    battle = game.get_current_battle()
+    username = session.get('username')
 
     if battle and battle.legendary_phase:
-        if not controller_of(battle.legendary_phase, session.get('username')):
+        if not _may_end_turn_for(battle.legendary_phase, username):
             return jsonify(status='error', message='Waiting for a legendary action.'), 409
-        get_current_game().advance_legendary_phase(battle)
+        if not game.try_begin_turn_transition():
+            return jsonify(status='error', message='That legendary action is already over.'), 409
+        try:
+            game.advance_legendary_phase(battle)
+        finally:
+            game.end_turn_transition()
         return jsonify(status='ok', legendary_phase=battle.legendary_phase)
 
     held = _end_held_turn()
     if held is not None:
         return held
 
-    if get_current_game().waiting_for_reaction:
+    if game.waiting_for_reaction:
         # A reaction window (opportunity attack, Shield, ...) is open. Ending
         # the turn from another tab/DM would advance combat under the pending
         # generator and orphan it, so the loop never resumes.
         return jsonify(status='error', message='Waiting for a reaction.'), 409
 
+    if battle is None:
+        return jsonify(status='error', message='No battle in progress.'), 409
+
+    current_turn = battle.current_turn()
+    if current_turn is None:
+        return jsonify(status='error', message='No current turn.'), 409
+
+    if not _may_end_turn_for(current_turn.entity_uid, username):
+        # It is somebody else's turn: the click must not end it. Re-checking on
+        # every request also closes the double-click window, where the first
+        # click already advanced initiative to another combatant.
+        label = current_turn.label() if hasattr(current_turn, 'label') else current_turn.entity_uid
+        return jsonify(status='error', message=f"It is {label}'s turn."), 403
+
+    if not game.try_begin_turn_transition():
+        # Another end-turn transition (or the game loop itself) is already in
+        # flight; a second one would end the next combatant's turn too.
+        return jsonify(status='error', message='That turn is already ending.'), 409
+
     end_turn_state = True
     try:
         battle.end_turn()
         end_turn_state = False
-        get_current_game().push_end_of_turn_animations(battle)
-        if get_current_game().begin_legendary_phase(battle):
+        game.push_end_of_turn_animations(battle)
+        if game.begin_legendary_phase(battle):
             return jsonify(status='ok', legendary_phase=battle.legendary_phase)
         battle.next_turn()
         continue_game()
@@ -290,10 +329,12 @@ def end_turn():
     except AsyncReactionHandler as e:
         for _, entity, valid_actions in e.resolve():
             valid_actions_str = [[str(action.uid), str(action), action] for action in valid_actions]
-            get_current_game().waiting_for_reaction = [entity, e, e.resolve(), valid_actions_str]
-            get_current_game().end_turn_state = end_turn_state
+            game.waiting_for_reaction = [entity, e, e.resolve(), valid_actions_str]
+            game.end_turn_state = end_turn_state
             get_socketio().emit('message', {'type': 'reaction', 'message': {'id': entity.entity_uid, 'reaction': e.reaction_type}})
         return jsonify(status='ok')
+    finally:
+        game.end_turn_transition()
 
 
 def continue_game():
@@ -352,6 +393,12 @@ def get_turn_order():
 
 @battle_bp.route('/next_turn', methods=['POST'])
 def next_turn():
+    """DM force-advance (turn order panel), and the recovery path for a turn
+    nobody is acting on. Players hand back **their own** turn with /end_turn;
+    letting any session advance initiative would let one player skip the rest
+    of the table's turns."""
+    if 'dm' not in user_role():
+        return jsonify(status='error', message='Only the DM can move to the next turn.'), 403
     battle = get_current_game().get_current_battle()
     if battle and battle.legendary_phase:
         get_current_game().advance_legendary_phase(battle)
@@ -1004,6 +1051,16 @@ def get_reaction():
                            waiting_for_reaction=get_current_game().waiting_for_reaction,
                            battle=battle)
 
+def _resend_reaction(handler, chosen):
+    """Resume the suspended reaction generator inside the triggering
+    action's undo step: the reaction's own state changes (slot spend,
+    effects) belong to the same reversible step as the action that drew it."""
+    from natural20 import undo as journal
+    with journal.transaction(kind='action', label='reaction',
+                             token=('action', str(handler.action.uid))):
+        handler.send(chosen)
+
+
 @battle_bp.route('/reaction', methods=['POST'])
 def handle_reaction():
     battle = get_current_game().get_current_battle()
@@ -1015,13 +1072,13 @@ def handle_reaction():
     entity, handler, generator, valid_actions_str = get_current_game().waiting_for_reaction_input()
 
     if reaction_id == 'no-reaction':
-        handler.send(None)
+        _resend_reaction(handler, None)
     else:
         for _, _, action in valid_actions_str:
             print(f"action {action.uid} == reaction {reaction_id}")
             if str(action.uid) == reaction_id:
                 print(f"selected action {action}")
-                handler.send(action)
+                _resend_reaction(handler, action)
                 break
     get_current_game().clear_reaction_input()
     try:

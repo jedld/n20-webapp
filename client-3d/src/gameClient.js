@@ -88,6 +88,26 @@ export function createGameClient({ username } = {}) {
         headers: jsonHeaders,
         body: '{}',
       });
+      // Status travels with the body: a 403 means it is somebody else's turn
+      // and a 409 usually means an open reaction window nobody was shown.
+      return { ok: res.ok, status: res.status, body: await parseBody(res) };
+    },
+
+    /** Pending reaction window as a server-rendered HTML fragment ('' if none). */
+    async getReactionHtml() {
+      const res = await fetch('/reaction', { credentials: 'include' });
+      if (!res.ok) return '';
+      return res.text();
+    },
+
+    /** Answer a reaction window (the 2D view posts the same form fields). */
+    async postReaction(reaction) {
+      const res = await fetch('/reaction', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ reaction: String(reaction ?? 'no-reaction') }),
+      });
       return parseBody(res);
     },
 
