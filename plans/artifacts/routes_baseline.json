@@ -2022,6 +2022,14 @@
     "rule": "/mark_note_read"
   },
   {
+    "endpoint": "navigation.save_action_bar_preferences",
+    "methods": [
+      "OPTIONS",
+      "POST"
+    ],
+    "rule": "/action-bar/preferences"
+  },
+  {
     "endpoint": "mcp.rpc_root",
     "methods": [
       "OPTIONS",
