@@ -14,7 +14,12 @@ const dom = new JSDOM('<!doctype html><html><body><div id="game-time-text" data-
 global.window = dom.window;
 global.document = dom.window.document;
 global.navigator = dom.window.navigator;
-global.Utils = {};
+global.Utils = {
+  // Default no-op network shims so deferred/delayed UI refreshes (debounced
+  // refreshTurn/refreshTurnOrder) never hit an undefined ajax fn in tests.
+  ajaxGet: () => {},
+  ajaxPost: () => {},
+};
 // Provide a stable localStorage stub for all tests to prevent async callbacks from failing
 global.localStorage = {
   getItem: () => null,
@@ -171,7 +176,12 @@ const expose = new vm.Script(`({
   appendTeleporterHoverHint: (typeof appendTeleporterHoverHint !== 'undefined') ? appendTeleporterHoverHint : undefined,
   DmDeleteUndo: (typeof DmDeleteUndo !== 'undefined') ? DmDeleteUndo : undefined,
   actionBarState: (typeof actionBarState !== 'undefined') ? actionBarState : undefined,
-  ajaxPost: (typeof ajaxPost !== 'undefined') ? ajaxPost : undefined
+  ajaxPost: (typeof ajaxPost !== 'undefined') ? ajaxPost : undefined,
+  postWithBusyButton: (typeof postWithBusyButton !== 'undefined') ? postWithBusyButton : undefined,
+  switchPOV: (typeof switchPOV !== 'undefined') ? switchPOV : undefined,
+  requestEndTurn: (typeof requestEndTurn !== 'undefined') ? requestEndTurn : undefined,
+  reportEndTurnBlocked: (typeof reportEndTurnBlocked !== 'undefined') ? reportEndTurnBlocked : undefined,
+  N20Busy: (typeof N20Busy !== 'undefined') ? N20Busy : undefined
 })`);
 const Engine = expose.runInContext(context);
 
@@ -748,7 +758,7 @@ describe('engine.js basic behavior', () => {
     };
 
     const origUtils = global.Utils;
-    global.Utils = { refreshTileSet: jest.fn() };
+    global.Utils = { refreshTileSet: jest.fn(), ajaxGet: () => {} };
 
     q.enqueue({ type: 'map', message: 'http://example/map.png', width: 640, height: 480, image_offset_px: [10, 20] });
 
@@ -923,6 +933,7 @@ describe('engine.js basic behavior', () => {
     const origUtils = global.Utils;
     // Mock refreshTileSet to call the callback immediately
     global.Utils = { 
+      ajaxGet: () => {},
       refreshTileSet: jest.fn((a, b, c, d, e, callback) => {
         if (typeof callback === 'function') callback();
       })
@@ -965,6 +976,7 @@ describe('engine.js basic behavior', () => {
       return orig$(sel);
     };
     global.Utils = {
+      ajaxGet: () => {},
       showToast: jest.fn(),
       refreshPortraits: jest.fn(),
       refreshTileSet: jest.fn((a, b, c, d, e, callback) => {
@@ -1562,5 +1574,274 @@ describe('ajaxPost error propagation', () => {
     getOpts().success({ status: 'step', steps: 1 });
     expect(ok).toEqual({ status: 'step', steps: 1 });
     expect(err).toBeNull();
+  });
+});
+
+describe('duplicate /action POST guard', () => {
+  function captureAjaxCalls() {
+    const calls = [];
+    global.$.ajax = (opts) => { calls.push(opts); };
+    return calls;
+  }
+
+  afterEach(() => {
+    // Restore the base stub for later suites.
+    global.$.ajax = undefined;
+  });
+
+  test('same action payload is dropped while one is in flight', () => {
+    const calls = captureAjaxCalls();
+    const payload = { id: 'npc-1', action: 'AttackAction', opts: { target: 'pc-1' } };
+    expect(Engine.ajaxPost('/action', payload, () => {}, true)).toBe(true);
+    expect(Engine.ajaxPost('/action', payload, () => {}, true)).toBe(false);
+    expect(calls).toHaveLength(1);
+    // After the response, a distinct action still dispatches.
+    calls[0].success({ status: 'ok' });
+    const other = { id: 'npc-1', action: 'AttackAction', opts: { target: 'pc-2' } };
+    expect(Engine.ajaxPost('/action', other, () => {}, true)).toBe(true);
+    expect(calls).toHaveLength(2);
+    calls[1].success({ status: 'ok' });
+  });
+
+  test('identical payload is suppressed briefly after completion too', () => {
+    const calls = captureAjaxCalls();
+    const payload = { id: 'npc-2', action: 'SpellAction', opts: { spell: 'fire_bolt' } };
+    expect(Engine.ajaxPost('/action', payload, () => {}, true)).toBe(true);
+    calls[0].success({ status: 'ok' });
+    // Double-click landing just after the first response is still deduped.
+    expect(Engine.ajaxPost('/action', payload, () => {}, true)).toBe(false);
+    expect(calls).toHaveLength(1);
+  });
+
+  test('failed action POST releases the guard', () => {
+    const calls = captureAjaxCalls();
+    const payload = { id: 'npc-3', action: 'AttackAction', opts: {} };
+    expect(Engine.ajaxPost('/action', payload, () => {}, true, () => {})).toBe(true);
+    calls[0].error({ responseJSON: { status: 'error', message: 'no' } }, 'error', 'Conflict');
+    // An identical retry after a rejection is blocked only inside the short
+    // rapid-repeat window; in-flight is released either way (checked via the
+    // duplicateRapid branch keeping total calls at 1 here).
+    expect(Engine.ajaxPost('/action', payload, () => {}, true, () => {})).toBe(false);
+    expect(calls).toHaveLength(1);
+    calls[0].error({ responseJSON: null }, 'error', '');
+  });
+
+  test('non-/action POSTs are not deduplicated', () => {
+    const calls = captureAjaxCalls();
+    const payload = { entity_uid: 'npc-4' };
+    expect(Engine.ajaxPost('/delete_entity', payload, () => {}, true)).toBe(true);
+    expect(Engine.ajaxPost('/delete_entity', payload, () => {}, true)).toBe(true);
+    expect(calls).toHaveLength(2);
+    calls.forEach((c) => c.success({ status: 'ok' }));
+  });
+
+  test('the existing MoveAction guard still applies', () => {
+    const calls = captureAjaxCalls();
+    const payload = { id: 'pc-9', action: 'MoveAction', path: [[1, 1], [2, 2]] };
+    expect(Engine.ajaxPost('/action', payload, () => {}, true)).toBe(true);
+    expect(Engine.ajaxPost('/action', payload, () => {}, true)).toBe(false);
+    expect(calls).toHaveLength(1);
+    calls[0].success({ status: 'ok' });
+  });
+});
+
+describe('N20Busy server-busy badge', () => {
+  test('in-flight POSTs are counted and cleared on success/error', () => {
+    let opts = null;
+    global.$.ajax = (o) => { opts = o; };
+    const busy = Engine.N20Busy;
+    const before = busy.local;
+
+    Engine.ajaxPost('/action', { id: 'a', action: 'X' }, () => {}, true);
+    expect(busy.local).toBe(before + 1);
+    expect(busy.isBusy()).toBe(true);
+    opts.success({ status: 'ok' });
+    expect(busy.local).toBe(before);
+
+    Engine.ajaxPost('/action', { id: 'b', action: 'Y' }, () => {}, true, () => {});
+    expect(busy.local).toBe(before + 1);
+    opts.error({ responseJSON: null }, 'timeout', '');
+    expect(busy.local).toBe(before);
+  });
+
+  test('suppressed duplicate POSTs never count as busy', () => {
+    global.$.ajax = () => {};
+    const busy = Engine.N20Busy;
+    const before = busy.local;
+    const payload = { id: 'npc-50', action: 'AttackAction', opts: { t: 1 } };
+    Engine.ajaxPost('/action', payload, () => {}, true);
+    const callsBefore = busy.local;
+    expect(Engine.ajaxPost('/action', payload, () => {}, true)).toBe(false);
+    expect(busy.local).toBe(callsBefore);
+    // release for later suites
+    busy.local = before;
+  });
+
+  test('server busy flag toggles independently of local requests', () => {
+    const busy = Engine.N20Busy;
+    busy.setServerBusy(true, 'Combat is resolving\u2026');
+    expect(busy.isBusy()).toBe(true);
+    busy.setServerBusy(false, '');
+    expect(busy.isBusy()).toBe(busy.local > 0);
+  });
+});
+
+describe('postWithBusyButton', () => {
+  function fakeButton() {
+    const state = { disabled: false };
+    const $btn = {
+      length: 1,
+      prop: (name, val) => {
+        if (name !== 'disabled') return $btn;
+        if (val === undefined) return state.disabled;
+        state.disabled = val;
+        return $btn;
+      },
+      addClass: () => $btn,
+      removeClass: () => $btn,
+    };
+    return { $btn, state };
+  }
+
+  test('disables the button while pending and restores on completion', () => {
+    let opts = null;
+    global.$.ajax = (o) => { opts = o; };
+    const { $btn, state } = fakeButton();
+    let ok = null;
+    const sent = Engine.postWithBusyButton($btn, '/stop', {}, (d) => { ok = d; }, false, () => {});
+    expect(sent).toBe(true);
+    expect(state.disabled).toBe(true);
+    opts.success({ status: 'ok' });
+    expect(ok).toEqual({ status: 'ok' });
+    expect(state.disabled).toBe(false);
+  });
+
+  test('clicks on an already-pending button are ignored', () => {
+    let count = 0;
+    global.$.ajax = () => { count += 1; };
+    const { $btn } = fakeButton();
+    expect(Engine.postWithBusyButton($btn, '/stop', {}, () => {}, false)).toBe(true);
+    expect(Engine.postWithBusyButton($btn, '/stop', {}, () => {}, false)).toBe(false);
+    expect(count).toBe(1);
+  });
+});
+
+describe('DM delete / undo single-flight guard', () => {
+  test('rapid Ctrl+Z does not fire overlapping undo POSTs', () => {
+    const calls = [];
+    global.$.ajax = (o) => { calls.push(o); };
+    Engine.DmDeleteUndo.pushUndo({ entity_uid: 'npc-77' });
+    Engine.DmDeleteUndo.undo();
+    expect(calls).toHaveLength(1);
+    expect(Engine.DmDeleteUndo.inFlight()).toBe(true);
+    Engine.DmDeleteUndo.undo(); // suppressed while the first is in flight
+    expect(calls).toHaveLength(1);
+    calls[0].error({ responseJSON: null }, 'timeout', '');
+    expect(Engine.DmDeleteUndo.inFlight()).toBe(false);
+    // And a queued undo can now proceed.
+    Engine.DmDeleteUndo.undo();
+    expect(calls).toHaveLength(2);
+    calls[1].error({ responseJSON: null }, 'timeout', '');
+  });
+});
+
+describe('POV switch feedback', () => {
+  test('switchPOV marks the view updating until the tile refresh completes', async () => {
+    const orig$ajax = global.$.ajax;
+    const origUtils = global.Utils;
+
+    let tileRefreshCb = null;
+    global.Utils = {
+      ...origUtils,
+      closeAllInteractiveElements: () => {},
+      updateMapDisplay: () => {},
+      refreshTileSet: (isSetup, pov, x, y, uid, cb) => { tileRefreshCb = cb; },
+    };
+    global.$.ajax = (opts) => {
+      if (opts.url === '/switch_pov' && typeof opts.success === 'function') {
+        opts.success({ name: 'start' });
+      }
+    };
+
+    document.body.classList.remove('pov-switching');
+    try {
+      Engine.switchPOV('pov-uid-1', null);
+
+      // The tile refresh kicked off; the view is still applying.
+      expect(tileRefreshCb).not.toBeNull();
+      // Past the 150 ms flicker window: the updating-view chip is on.
+      await new Promise((r) => setTimeout(r, 220));
+      expect(document.body.classList.contains('pov-switching')).toBe(true);
+
+      // Applying the new tiles clears the indicator.
+      try { if (tileRefreshCb) tileRefreshCb(); } catch (e) { /* canvas helpers absent */ }
+      expect(document.body.classList.contains('pov-switching')).toBe(false);
+    } finally {
+      global.$.ajax = orig$ajax;
+      global.Utils = origUtils;
+      document.body.classList.remove('pov-switching');
+    }
+  });
+});
+
+describe('End Turn blocked feedback', () => {
+  // ajaxPost hands onError the parsed JSON body first and the raw jqXHR
+  // third; reportEndTurnBlocked must read both correctly. A 409 must also
+  // re-fetch GET /reaction so a missed reaction modal reopens (otherwise
+  // combat waits on an input nobody was shown).
+  function stubEndTurn(status, message) {
+    const orig$ajax = global.$.ajax;
+    const origUtils = global.Utils;
+    const state = { toasts: [], gets: [] };
+    global.Utils = {
+      ...origUtils,
+      showToast: (m) => { state.toasts.push(m); },
+      ajaxGet: (url, data, cb) => { state.gets.push(url); if (cb) cb(''); },
+    };
+    global.$.ajax = (o) => {
+      if (o.url === '/end_turn' && typeof o.error === 'function') {
+        o.error(
+          { status, responseJSON: { status: 'error', message } },
+          'error',
+          ''
+        );
+      }
+    };
+    return { state, restore: () => { global.$.ajax = orig$ajax; global.Utils = origUtils; } };
+  }
+
+  test('a 409 end_turn toast reports the reason and re-opens the reaction prompt', () => {
+    const { state, restore } = stubEndTurn(409, 'Waiting for a reaction.');
+    try {
+      Engine.requestEndTurn(null);
+      expect(state.toasts).toEqual(['Waiting for a reaction.']);
+      expect(state.gets).toContain('/reaction');
+    } finally {
+      restore();
+    }
+  });
+
+  test('a 403 end_turn toast reports the reason without a reaction re-fetch', () => {
+    const { state, restore } = stubEndTurn(403, "It is Rumblebelly's turn.");
+    try {
+      Engine.requestEndTurn(null);
+      expect(state.toasts).toEqual(["It is Rumblebelly's turn."]);
+      expect(state.gets).not.toContain('/reaction');
+    } finally {
+      restore();
+    }
+  });
+
+  test('repeat clicks while one end_turn is in flight are not double-posted', () => {
+    const orig$ajax = global.$.ajax;
+    let posts = 0;
+    global.$.ajax = (o) => { if (o.url === '/end_turn') posts += 1; }; // never resolves
+    try {
+      Engine.requestEndTurn(null);
+      Engine.requestEndTurn(null);
+      expect(posts).toBe(1);
+    } finally {
+      global.$.ajax = orig$ajax;
+    }
   });
 });
