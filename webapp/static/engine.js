@@ -283,12 +283,16 @@ let localPathCostMap = null;
 let localPathMovementBudget = null;
 let localPathCostMapFromSnapshot = false;
 let localPathCanMove = true; // Whether the POV entity is physically able to move
+let localPathCostMapRequest = null;
 
 function invalidateLocalPathCostMap() {
   localPathCostMap = null;
   localPathMovementBudget = null;
   localPathCostMapFromSnapshot = false;
   localPathCanMove = true;
+  // Let an older request finish, but prevent its response from repopulating
+  // the cache after movement or a map-state change invalidated it.
+  localPathCostMapRequest = null;
 }
 
 function loadLocalPathCostMap(fromCoords, done) {
@@ -296,22 +300,44 @@ function loadLocalPathCostMap(fromCoords, done) {
     if (done) done(false);
     return;
   }
+  const requestKey = `${fromCoords.x},${fromCoords.y}`;
+  if (localPathCostMapRequest && localPathCostMapRequest.key === requestKey) {
+    localPathCostMapRequest.callbacks.push(done);
+    return;
+  }
+
+  const request = { key: requestKey, callbacks: done ? [done] : [] };
+  localPathCostMapRequest = request;
+  const finish = (success) => {
+    if (localPathCostMapRequest !== request) {
+      return;
+    }
+    localPathCostMapRequest = null;
+    request.callbacks.forEach((callback) => {
+      if (typeof callback === 'function') callback(success);
+    });
+  };
+
   Utils.ajaxGet(
     '/path/cost_map',
     { 'from[x]': fromCoords.x, 'from[y]': fromCoords.y },
     (data) => {
+      if (localPathCostMapRequest !== request) {
+        return;
+      }
       if (data && data.snapshot) {
         localPathCostMap = PathComputeModule.PathfindingCostMap.fromSnapshot(data.snapshot);
         localPathMovementBudget = data.available_movement;
         localPathCostMapFromSnapshot = true;
         // Track whether the entity can physically move (not unconscious, has movement)
         localPathCanMove = data.can_move !== false;
-        if (done) done(true);
+        finish(true);
         return;
       }
       invalidateLocalPathCostMap();
-      if (done) done(false);
-    }
+      finish(false);
+    },
+    () => finish(false),
   );
 }
 
@@ -523,6 +549,10 @@ let actionBarState = {
   activeEntityUid: null,
   activeCoords: null,
 };
+// Number of /action POSTs started from the action bar and still in flight.
+// While > 0 the bar is visually locked (.action-bar-pending) and further
+// action-button clicks (including hotkey activation) are ignored.
+let actionBarPendingCount = 0;
 
 function isTypingIntoField(target) {
   const $target = $(target);
@@ -580,9 +610,15 @@ function pushDmDeleteUndo(entry) {
   }
 }
 
+// One delete/restore mutation at a time: rapid Delete / Ctrl+Z presses used
+// to fire overlapping POSTs whose success callbacks raced each other, so the
+// client undo stack could desync from the server's.
+let dmEntityMutationInFlight = false;
+
 function deleteDmFocusedEntity() {
   const entityUid = getDmFocusEntityUid();
   if (!entityUid) return;
+  if (dmEntityMutationInFlight) return;
   if (
     typeof isEditMode === 'function' &&
     isEditMode() &&
@@ -597,7 +633,10 @@ function deleteDmFocusedEntity() {
       return;
     }
   }
+  dmEntityMutationInFlight = true;
+  const done = () => { dmEntityMutationInFlight = false; };
   ajaxPost('/delete_entity', { entity_uid: entityUid }, (data) => {
+    done();
     if (data && data.status === 'ok') {
       pushDmDeleteUndo({ entity_uid: data.entity_uid || entityUid });
       // The server emits refresh_map; clear the bar if it was open for it.
@@ -605,13 +644,17 @@ function deleteDmFocusedEntity() {
     } else {
       console.warn('Failed to delete entity:', data && data.error);
     }
-  }, true);
+  }, true, () => done());
 }
 
 function undoDmDelete() {
   if (!dmDeleteUndoStack.length) return;
+  if (dmEntityMutationInFlight) return;
   const top = dmDeleteUndoStack[dmDeleteUndoStack.length - 1];
+  dmEntityMutationInFlight = true;
+  const done = () => { dmEntityMutationInFlight = false; };
   ajaxPost('/undo_delete_entity', { entity_uid: top.entity_uid }, (data) => {
+    done();
     if (data && data.status === 'ok') {
       dmDeleteUndoStack.pop();
       // Re-focus the restored token so the DM stays on it.
@@ -623,7 +666,7 @@ function undoDmDelete() {
     } else {
       console.warn('Failed to undo entity delete:', data && data.error);
     }
-  }, true);
+  }, true, () => done());
 }
 
 // Test-only exposure (engine.test.js runs engine.js in a VM sandbox).
@@ -635,6 +678,7 @@ const DmDeleteUndo = {
   hotkeyActive: dmDeleteHotkeyActive,
   stack: () => dmDeleteUndoStack.slice(),
   limit: DM_DELETE_UNDO_LIMIT,
+  inFlight: () => dmEntityMutationInFlight,
 };
 window.DmDeleteUndo = DmDeleteUndo;
 
@@ -916,6 +960,11 @@ function ensureMoveQuickActionLayer($tile) {
 }
 
 function renderMoveQuickAction($tile) {
+  // Measure mode (static/measure_tool.js): the map is ruler-only; hover
+  // move chips must not appear.
+  if (document.body.classList.contains('measure-mode')) {
+    return;
+  }
   if (!$tile || !$tile.length || !$tile.is(':hover')) {
     return;
   }
@@ -1715,13 +1764,33 @@ function saveActionBarPrefs(entityUid, prefs) {
   }
 }
 
+function persistActionBarConfig(entityUid, actionBar) {
+  if (!entityUid || !actionBar || typeof fetch !== 'function') return;
+  fetch('/action-bar/preferences', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ entity_uid: entityUid, action_bar: actionBar }),
+  }).then((response) => {
+    if (!response.ok) {
+      console.warn('Failed to save action-bar preferences', response.status);
+    }
+    return response;
+  }).catch((error) => {
+    console.warn('Failed to save action-bar preferences', error);
+  });
+}
 // --- Action bar button drag-and-drop reorder ---
 
 function actionBarButtonOrderKey() {
   return `${ACTION_BAR_BUTTON_ORDER_PREFIX}:${currentActionBarUsername()}`;
 }
 
-function loadActionBarButtonOrder() {
+function loadActionBarButtonOrder($tabs) {
+  const serverOrder = $tabs && $tabs.length ? $tabs.data('buttonOrder') : null;
+  if (serverOrder && typeof serverOrder === 'object' && Object.keys(serverOrder).length) {
+    return serverOrder;
+  }
   try {
     const raw = window.localStorage.getItem(actionBarButtonOrderKey());
     const parsed = raw ? JSON.parse(raw) : {};
@@ -1740,7 +1809,7 @@ function saveActionBarButtonOrder(order) {
 }
 
 function applyActionBarButtonOrder($tabs) {
-  const order = loadActionBarButtonOrder();
+  const order = loadActionBarButtonOrder($tabs);
   if (!Object.keys(order).length) {
     return;
   }
@@ -1804,44 +1873,37 @@ function initActionBarButtonDragDrop($tabs) {
     });
   });
   
-  // Allow dropping on rows within the panel
-  $panelInner.on('dragover', 'tr', function (e) {
+  // The action bar is a responsive grid. The panel itself is the drop zone so
+  // customization still works when CSS removes the source table rows.
+  $panelInner.on('dragover', '.action-bar-tab-panel', function (e) {
     if (!actionBarState.customizeMode) return;
     e.preventDefault();
     e.originalEvent.dataTransfer.dropEffect = 'move';
     $(this).addClass('action-bar-drop-row');
   });
   
-  $panelInner.on('dragleave', 'tr', function () {
+  $panelInner.on('dragleave', '.action-bar-tab-panel', function () {
     $(this).removeClass('action-bar-drop-row');
   });
   
-  $panelInner.on('drop', 'tr', function (e) {
+  $panelInner.on('drop', '.action-bar-tab-panel', function (e) {
     if (!actionBarState.customizeMode) return;
     e.preventDefault();
     e.stopPropagation();
-    $(this).removeClass('action-bar-drop-row');
+    const $panel = $(this);
+    $panel.removeClass('action-bar-drop-row');
     
     const descriptor = e.originalEvent.dataTransfer.getData('text/plain');
     if (!descriptor) return;
     
-    const $targetRow = $(this);
     const $dragCell = $tabs.find(`[data-action-descriptor="${CSS.escape(descriptor)}"]`).first();
     if (!$dragCell.length) return;
     
-    // Determine insert position
-    const $cellsInRow = $targetRow.find('.action-bar-action-cell').toArray();
-    let inserted = false;
-    for (const cell of $cellsInRow) {
-      const $cell = $(cell);
-      const cellDescriptor = $cell.attr('data-action-descriptor');
-      if ($cell.before($dragCell)) {
-        inserted = true;
-        break;
-      }
-    }
-    if (!inserted) {
-      $targetRow.append($dragCell);
+    const $targetCell = $(e.target).closest('.action-bar-action-cell');
+    if ($targetCell.length && !$targetCell.is($dragCell)) {
+      $targetCell.before($dragCell);
+    } else {
+      $panel.find('table').last().append($dragCell);
     }
     
     // Save new order
@@ -1873,7 +1935,7 @@ function saveCurrentActionBarButtonOrder($tabs) {
     const tabId = $(this).attr('data-tab');
     if (!tabId) return;
     const descriptors = [];
-    $(this).find('.action-bar-action-cell').each(function () {
+    $(this).find('.action-bar-action-cell').not('.action-bar-pinned-row .action-bar-action-cell').each(function () {
       const d = $(this).attr('data-action-descriptor');
       if (d) descriptors.push(d);
     });
@@ -1882,6 +1944,7 @@ function saveCurrentActionBarButtonOrder($tabs) {
     }
   });
   saveActionBarButtonOrder(order);
+  persistActionBarConfig($tabs.data('entityUid'), { button_order: order });
 }
 
 function selectActionBarTab($tabs, tabId) {
@@ -1926,6 +1989,11 @@ function applyActionBarTabOrder($tabs, tabOrder) {
     if ($btn.length) {
       $nav.append($btn);
     }
+  });
+  // Re-appending the tab buttons can leave the Instruct pill (a non-tab child
+  // of the nav) before them; keep it last so it stays at the far side.
+  $nav.children('.action-instruction').each(function () {
+    $nav.append(this);
   });
 }
 
@@ -1975,6 +2043,7 @@ function toggleActionBarPin(entityUid, descriptor) {
   }
   prefs.pins = Array.from(pins);
   saveActionBarPrefs(entityUid, prefs);
+  persistActionBarConfig(entityUid, { favorites: prefs.pins });
 }
 
 const KNOCKOUT_MODE_STORAGE_KEY = 'n20_knock_unconscious';
@@ -2049,7 +2118,7 @@ function setActionBarCustomizeMode(enabled) {
   $('#centerActionBar').toggleClass('action-bar-customize-mode', actionBarState.customizeMode);
   $('#centerActionBar .action-bar-pin-btn').prop('hidden', !actionBarState.customizeMode);
   if (actionBarState.customizeMode) {
-    setActionBarInstructions('Click ★ to pin actions to the Common tab. Pins are saved per character for your account.');
+    setActionBarInstructions('Drag actions to arrange your grid. Click ★ to pin an action to Common.');
   } else {
     setActionBarInstructions('Press 1-9 to trigger assigned actions. Use Bind Hotkeys to customize them.');
   }
@@ -2201,9 +2270,9 @@ function actionHtmlHasActionableContent(html) {
     // .action-info is always present for every entity and is purely
     // informational; ignore it. A panel is meaningful only if there is
     // at least one of: a regular action button, end-turn, talk button,
-    // or DM delete control.
+    // instruct button, or DM delete control.
     const actionable = $probe.find(
-      '.action-button, .action-end-turn, .talk-action, .jrpg-dialog-action, .set-pov-action, .delete-entity-btn, .action-bar-spell-card'
+      '.action-button, .action-end-turn, .talk-action, .action-instruction, .jrpg-dialog-action, .set-pov-action, .delete-entity-btn, .action-bar-spell-card'
     );
     return actionable.length > 0;
   } catch (e) {
@@ -3523,6 +3592,21 @@ class EventQueue {
           refreshTurnOrder();
           resolve();
           break;
+        case "server_busy": {
+          // The server's game-loop task (AI turns, LLM decisions, scripted
+          // battles) owns the world state while it runs; show that so the
+          // VTT never looks frozen between the player's POST and the
+          // resulting socket updates.
+          const info = data.message || {};
+          const label = info.busy
+            ? (info.reason === 'game_loop'
+              ? 'Combat is resolving\u2026'
+              : 'Server is working\u2026')
+            : '';
+          N20Busy.setServerBusy(info.busy, label);
+          resolve();
+          break;
+        }
         case "legendary_phase_end": {
           const info = data.message || {};
           $("body").attr("data-legendary-phase", "");
@@ -3552,6 +3636,30 @@ class EventQueue {
           $("#reaction-modal").modal("hide");
           resolve();
           break;
+        case "reaction_step_window": {
+          // Mantle of Inspiration and friends: a combatant may step as a
+          // reaction. Normally the prompt arrives through the standard
+          // "reaction" flow (the game loop waits for the controller). The
+          // deferred passive prompt (GET /reaction_step) is a fallback for
+          // windows nobody was able to ask about; the server stays silent
+          // while an async offer is pending.
+          const msg = (data && data.message) || {};
+          if (msg.name) {
+            showMapToast(`${msg.name} can take a reaction step.`, null, msg.id, 6000);
+          }
+          setTimeout(showReactionStepPrompt, 600);
+          resolve();
+          break;
+        }
+        case "reaction_step_end": {
+          const info = data.message || {};
+          if ($("#reaction-modal .reaction-step-prompt").length &&
+              $("#reaction-modal .reaction-step-prompt").attr("data-uid") === info.id) {
+            $("#reaction-modal").modal("hide");
+          }
+          resolve();
+          break;
+        }
         case "bardic_inspiration_prompt": {
           const msg = (data && data.message) || {};
           const die = msg.die || '1d6';
@@ -4766,6 +4874,54 @@ function showMapToast(text, position, sourceEntityId = null, durationMs = 10000,
   }
 }
 
+// Bottom-of-screen toast stack: lightweight transient notices that must stay
+// visible while panels are hidden (player-instruction steps are the primary
+// user). Options: { duration, error, actionLabel, onAction }.
+function showBottomToast(text, options) {
+  try {
+    const opts = (options && typeof options === 'object') ? options : {};
+    const dur = typeof opts.duration === 'number' && opts.duration > 0 ? opts.duration : 4000;
+    let $toaster = $('#bottomToaster');
+    if (!$toaster.length) {
+      $toaster = $('<div id="bottomToaster" aria-live="polite"></div>').appendTo('body');
+    }
+    const $toast = $('<div class="bottom-toast"></div>');
+    if (opts.error) $toast.addClass('bottom-toast-error');
+    $toast.append($('<span class="bottom-toast-text"></span>')
+      .text(text == null ? '' : String(text)));
+    if (opts.actionLabel && typeof opts.onAction === 'function') {
+      const $act = $('<span class="bottom-toast-action"></span>').text(opts.actionLabel);
+      $act.on('click', function () {
+        try { $toast.remove(); } catch (e) { /* noop */ }
+        try { opts.onAction(); } catch (e) { console.warn('bottom toast action failed', e); }
+      });
+      $toast.append($act);
+    }
+    $toaster.append($toast);
+    // Cap the stack so long runs never pile up.
+    while ($toaster.children().length > 6) $toaster.children().first().remove();
+    setTimeout(() => {
+      try { $toast.fadeOut(350, () => $toast.remove()); } catch (e) { /* noop */ }
+    }, dur);
+    return $toast;
+  } catch (e) {
+    console.warn('showBottomToast failed', e);
+    return null;
+  }
+}
+window.showBottomToast = showBottomToast;
+
+// Hide/show the center action bar across turn refreshes. The instruction
+// runner suppresses the bar (and its own modal) while the decision model
+// carries out a player's intent, so plain .hide() would be undone by the
+// next refreshTurn render.
+function setActionBarSuppressed(suppressed) {
+  try {
+    $('#centerActionBar').toggleClass('action-bar-suppressed', !!suppressed);
+  } catch (e) { /* noop */ }
+}
+window.setActionBarSuppressed = setActionBarSuppressed;
+
 // DM-only error toaster for autosave failures. The server emits an
 // ``autosave_error`` message (with full error details) to logged-in DMs when a
 // background autosave fails; this renders a dismissible, auto-expiring toaster
@@ -4876,18 +5032,32 @@ $(document).keydown(function (e) {
 });
 
 // Global functions used by EventQueue and other components
+let refreshTurnOrderTimer = null;
 const refreshTurnOrder = () => {
-  Utils.ajaxGet("/turn_order", {}, (data) => {
-    $("#turn-order").html(data);
-    $("#battle-turn-order").show();
-  });
+  if (refreshTurnOrderTimer) return;
+  refreshTurnOrderTimer = setTimeout(() => {
+    refreshTurnOrderTimer = null;
+    Utils.ajaxGet("/turn_order", {}, (data) => {
+      $("#turn-order").html(data);
+      $("#battle-turn-order").show();
+    });
+  }, 120);
 };
 
+// Coalesce bursty dock refreshes: one socket 'turn'/'initiative' burst (or a
+// POV switch + action response + socket events landing together) used to
+// fire several identical GET /turn requests per second. One fetch per short
+// window renders the same final state.
+let refreshTurnTimer = null;
 const refreshTurn = () => {
-  Utils.ajaxGet("/turn", {}, (data) => {
-    $(".game-turn-container").html(data).show();
-    applyResourcePoolsPanelState();
-  });
+  if (refreshTurnTimer) return;
+  refreshTurnTimer = setTimeout(() => {
+    refreshTurnTimer = null;
+    Utils.ajaxGet("/turn", {}, (data) => {
+      $(".game-turn-container").html(data).show();
+      applyResourcePoolsPanelState();
+    });
+  }, 120);
 };
 
 // Collapsible "Class Resources" panel in the turn container. The panel is
@@ -4910,6 +5080,105 @@ let pendingSoundtrack = null;
 let backgroundSoundStartTime = null;
 let pageRenderTime = null;
 
+// POV switch feedback (docs/UI_RESPONSIVENESS.md). A POV switch chains
+// POST /switch_pov -> GET /update (server render) -> a full tile DOM rebuild
+// (the expensive client leg, often >0.5 s). Without feedback the map looks
+// frozen for a second. The clicked portrait gets a pending ring instantly;
+// a chip over the map center ("Updating view…") shows if the whole chain
+// takes longer than a flicker window; both clear once the tiles are applied.
+let povSwitchPending = 0;
+let povSwitchShowTimer = null;
+
+function povSwitchStart(entity_uid) {
+  povSwitchPending += 1;
+  try {
+    const $portrait = $(
+      '#floating-entity-portraits .floating-entity-portrait[data-id="' + entity_uid + '"]'
+    );
+    if ($portrait.length) $portrait.addClass('pov-pending');
+  } catch (e) { /* portrait dock may not exist yet */ }
+  if (!povSwitchShowTimer) {
+    povSwitchShowTimer = window.setTimeout(() => {
+      povSwitchShowTimer = null;
+      if (povSwitchPending > 0 && document.body) {
+        document.body.classList.add('pov-switching');
+      }
+    }, 150);
+  }
+  try { N20Busy.beginLocal('Updating view\u2026'); } catch (e) { }
+}
+
+function povSwitchDone() {
+  povSwitchPending = Math.max(0, povSwitchPending - 1);
+  if (povSwitchPending === 0) {
+    if (povSwitchShowTimer) {
+      window.clearTimeout(povSwitchShowTimer);
+      povSwitchShowTimer = null;
+    }
+    if (document.body) document.body.classList.remove('pov-switching');
+    try {
+      $('#floating-entity-portraits .floating-entity-portrait.pov-pending')
+        .removeClass('pov-pending');
+    } catch (e) { }
+  }
+  try { N20Busy.endLocal(); } catch (e) { }
+}
+
+// End Turn feedback (docs/UI_RESPONSIVENESS.md): the /end_turn guards answer
+// 409/403 for real reasons (a pending reaction window, a legendary phase, a
+// DM-held turn, someone else's turn, another transition already in flight).
+// Surface the reason as a toast, and on a 409 re-fetch GET /reaction so a
+// reaction modal this client missed (page reload, tile rebuild) reopens —
+// without an answer combat waits forever.
+// NOTE: ajaxPost hands onError the parsed JSON *body* first and the raw
+// jqXHR third. The old wiring took the first argument for a jqXHR, so
+// responseJSON/responseText were undefined and neither the toast nor the
+// /reaction re-offer ever fired ("click End Turn, nothing happens").
+let endTurnInFlight = false;
+function requestEndTurn($button) {
+  if (endTurnInFlight) return;
+  endTurnInFlight = true;
+  const wasDisabled = !!($button && $button.prop("disabled"));
+  if ($button && $button.length) $button.prop("disabled", true);
+  const done = () => {
+    endTurnInFlight = false;
+    if ($button && $button.length && !wasDisabled) $button.prop("disabled", false);
+  };
+  ajaxPost("/end_turn", {}, () => {
+    done();
+    // Rebuild the dock now: it must show the new turn's controls (or
+    // "Waiting for ..." for everyone else), not a stale End Turn button.
+    try { refreshTurn(); } catch (e) { /* socket 'turn' event covers this */ }
+  }, false, (body, textStatus, jqXHR) => {
+    done();
+    reportEndTurnBlocked(body, jqXHR);
+    // The click may have raced the turn change; drop the stale button.
+    try { refreshTurn(); } catch (e) { /* ignore */ }
+  });
+}
+
+function reportEndTurnBlocked(body, jqXHR) {
+  let message = null;
+  try {
+    const payload = (body && typeof body === 'object')
+      ? body
+      : ((jqXHR && jqXHR.responseJSON)
+        || (jqXHR && jqXHR.responseText ? JSON.parse(jqXHR.responseText) : null));
+    message = (payload && (payload.message || payload.error)) || null;
+  } catch (e) { /* noop */ }
+  if (typeof Utils !== "undefined" && Utils.showToast && message) {
+    Utils.showToast(message);
+  }
+  if (jqXHR && jqXHR.status === 409) {
+    Utils.ajaxGet("/reaction", {}, (dataHtml) => {
+      if (dataHtml && String(dataHtml).trim()) {
+        $("#reaction-modal .reaction-content").html(dataHtml);
+        $("#reaction-modal").modal("show");
+      }
+    });
+  }
+}
+
 const switchPOV = (entity_uid, canvas) => {
   // Close all interactive UI elements before switching characters
   if (Utils && Utils.closeAllInteractiveElements) {
@@ -4928,7 +5197,15 @@ const switchPOV = (entity_uid, canvas) => {
     }
   }
 
-  ajaxPost("/switch_pov", { entity_uid }, (data) => {
+  povSwitchStart(entity_uid);
+  let povSwitchFinished = false;
+  const finishPovSwitch = () => {
+    if (!povSwitchFinished) {
+      povSwitchFinished = true;
+      povSwitchDone();
+    }
+  };
+  const povPosted = ajaxPost("/switch_pov", { entity_uid }, (data) => {
     console.log("Switched POV:", data);
     // Determine if the map is changing - we need this for both background update and tile refresh
     const currentMap = $('body').attr('data-current-map');
@@ -4969,6 +5246,7 @@ const switchPOV = (entity_uid, canvas) => {
       0,
       entity_uid,
       () => {
+        finishPovSwitch();
         // Clean up any pending move ghosts and reset tile positioning to prevent artifacts
         try { if (typeof cleanupAllPendingMoves === 'function') cleanupAllPendingMoves(); } catch (e) { }
         // Avoid resetting .tile positioning globally; some layouts rely on absolute positioning per tile
@@ -4979,14 +5257,155 @@ const switchPOV = (entity_uid, canvas) => {
       },
       isMapChange
     );
+  }, false, () => {
+    finishPovSwitch();
+    try { if (typeof Utils !== 'undefined' && Utils.showToast) Utils.showToast('Could not switch view'); } catch (e) { }
   });
+  if (povPosted === false) finishPovSwitch();
+  // Safety net: never strand the indicator if an unexpected error breaks
+  // the switch chain before the tile refresh callback runs.
+  window.setTimeout(finishPovSwitch, 15000);
 };
 
+// ---------------------------------------------------------------------------
+// Server-busy feedback + duplicate-submit guards (docs/UI_RESPONSIVENESS.md)
+//
+// Slow server calls (LLM decisions, big map reloads, the combat game loop)
+// used to look like dead buttons: no feedback, and rapid clicks queued
+// duplicate mutations. N20Busy shows one small global badge while any state-
+// changing POST from this client is in flight or the server told us its game
+// loop is running (socket event type 'server_busy'); the ajaxPost guards drop
+// duplicate submissions before they reach the server.
+// ---------------------------------------------------------------------------
+const N20_BUSY_SHOW_DELAY_MS = 250;
+const N20Busy = {
+  local: 0,           // in-flight POSTs started by this client
+  localLabel: '',
+  serverBusy: false,  // server broadcast: game loop / AI turn running
+  serverLabel: '',
+  _showTimer: null,
+  _el: null,
+
+  _element() {
+    if (this._el && document.body && document.body.contains(this._el)) {
+      return this._el;
+    }
+    const el = document.createElement('div');
+    el.id = 'n20-busy-indicator';
+    el.className = 'n20-busy-indicator';
+    el.setAttribute('aria-live', 'polite');
+    el.innerHTML =
+      '<span class="n20-busy-spinner" aria-hidden="true"></span>' +
+      '<span class="n20-busy-label"></span>';
+    document.body.appendChild(el);
+    this._el = el;
+    return el;
+  },
+
+  _paint() {
+    const el = this._element();
+    const label = this.serverBusy
+      ? (this.serverLabel || 'Server is working\u2026')
+      : (this.localLabel || 'Working\u2026');
+    const labelEl = el.querySelector('.n20-busy-label');
+    if (labelEl) labelEl.textContent = label;
+    el.classList.add('is-visible');
+  },
+
+  _render() {
+    const active = this.local > 0 || this.serverBusy;
+    if (!active) {
+      if (this._showTimer) {
+        window.clearTimeout(this._showTimer);
+        this._showTimer = null;
+      }
+      if (this._el) this._el.classList.remove('is-visible');
+      return;
+    }
+    // Already showing: just update the label so state changes read instantly.
+    if (this._el && this._el.classList.contains('is-visible')) {
+      this._paint();
+      return;
+    }
+    // Delay showing so fast requests never flicker the badge.
+    if (!this._showTimer) {
+      this._showTimer = window.setTimeout(() => {
+        this._showTimer = null;
+        if (this.local > 0 || this.serverBusy) this._paint();
+      }, N20_BUSY_SHOW_DELAY_MS);
+    }
+  },
+
+  beginLocal(label) {
+    this.local += 1;
+    this.localLabel = label || this.localLabel || 'Working\u2026';
+    this._render();
+  },
+
+  endLocal() {
+    this.local = Math.max(0, this.local - 1);
+    this._render();
+  },
+
+  setServerBusy(busy, label) {
+    this.serverBusy = !!busy;
+    this.serverLabel = label || '';
+    this._render();
+  },
+
+  isBusy() {
+    return this.local > 0 || this.serverBusy;
+  },
+};
+window.N20Busy = N20Busy;
+
+// Shared helper: disable a button while its POST is in flight so it reacts
+// instantly and cannot be double-pressed. Success handlers usually replace
+// the control wholesale (turn-order refresh, modal close); on error the
+// button is restored for another try.
+function postWithBusyButton($btn, url, data, onSuccess, isJSON = true, onError = null) {
+  if (!$btn || !$btn.length) {
+    ajaxPost(url, data, onSuccess, isJSON, onError);
+    return true;
+  }
+  if ($btn.prop('disabled')) return false;
+  $btn.prop('disabled', true).addClass('btn-busy');
+  const restore = () => $btn.prop('disabled', false).removeClass('btn-busy');
+  const sent = ajaxPost(
+    url,
+    data,
+    (resp) => {
+      restore();
+      if (typeof onSuccess === 'function') onSuccess(resp);
+    },
+    isJSON,
+    (body, textStatus, jqXHR) => {
+      restore();
+      if (typeof onError === 'function') onError(body, textStatus, jqXHR);
+    },
+  );
+  if (!sent) restore();
+  return sent;
+}
+window.postWithBusyButton = postWithBusyButton;
+
+// Surface the server's reason when a guarded POST fails (409 / 503 / …).
+function reportPostFailure(body) {
+  const message = (body && (body.message || body.error)) || null;
+  if (typeof Utils !== 'undefined' && Utils.showToast) {
+    Utils.showToast(message || 'The server rejected that request.');
+  }
+}
+window.reportPostFailure = reportPostFailure;
+
 const ajaxPost = (url, data, onSuccess, isJSON = false, onError = null) => {
-  const isMoveActionRequest = (
+  const isActionRequest = (
     url === '/action'
     && data
     && typeof data === 'object'
+  );
+  const isMoveActionRequest = (
+    isActionRequest
     && data.action === 'MoveAction'
   );
 
@@ -5043,7 +5462,7 @@ const ajaxPost = (url, data, onSuccess, isJSON = false, onError = null) => {
           duplicateRapid,
           pathLen: Array.isArray(data.path) ? data.path.length : 0,
         });
-        return;
+        return false;
       }
 
       guard.byEntity.set(guardEntityId, {
@@ -5054,6 +5473,66 @@ const ajaxPost = (url, data, onSuccess, isJSON = false, onError = null) => {
     }
   }
 
+  // Duplicate guard for every other /action POST (attack, spell, item, …).
+  // Same-identity requests (same entity + action type + opts + target/path)
+  // are dropped while one is in flight and during a short repeat window, so
+  // double-clicks and hotkey spam can never queue two attacks or spend two
+  // slots. Distinct actions are unaffected; the action-bar click handler
+  // additionally locks the bar while a POST is in flight.
+  if (!window.__n20ActionPostGuard) {
+    window.__n20ActionPostGuard = {
+      inFlight: new Map(),
+      DUP_WINDOW_MS: 600,
+    };
+  }
+  let actionFingerprint = null;
+  if (isActionRequest && !isMoveActionRequest) {
+    try {
+      actionFingerprint = JSON.stringify([
+        String(data.id || ''),
+        String(data.action || ''),
+        data.opts === undefined ? null : data.opts,
+        data.target === undefined ? null : data.target,
+        data.path === undefined ? null : data.path,
+      ]);
+    } catch (_) {
+      actionFingerprint = null;
+    }
+    if (actionFingerprint) {
+      const guard = window.__n20ActionPostGuard;
+      const now = Date.now();
+      const state = guard.inFlight.get(actionFingerprint);
+      const duplicateInFlight = !!(state && state.inFlight);
+      const duplicateRapid = !!(
+        state
+        && !state.inFlight
+        && (now - state.lastSentAt) < guard.DUP_WINDOW_MS
+      );
+      if (duplicateInFlight || duplicateRapid) {
+        console.warn('Suppressed duplicate /action POST', {
+          action: data.action,
+          duplicateInFlight,
+          duplicateRapid,
+        });
+        return false;
+      }
+      guard.inFlight.set(actionFingerprint, { inFlight: true, lastSentAt: now });
+    }
+  }
+
+  const releaseActionGuard = () => {
+    if (actionFingerprint) {
+      const guard = window.__n20ActionPostGuard;
+      const state = guard.inFlight.get(actionFingerprint);
+      if (state) {
+        state.inFlight = false;
+        state.lastSentAt = Date.now();
+      }
+    }
+  };
+
+  N20Busy.beginLocal();
+
   $.ajax({
     url,
     type: "POST",
@@ -5062,6 +5541,8 @@ const ajaxPost = (url, data, onSuccess, isJSON = false, onError = null) => {
       ? "application/json"
       : "application/x-www-form-urlencoded",
     success: (resp) => {
+      N20Busy.endLocal();
+      releaseActionGuard();
       if (isMoveActionRequest && guardEntityId) {
         const guard = window.__n20MovePostGuard;
         const state = guard.byEntity.get(guardEntityId);
@@ -5076,6 +5557,8 @@ const ajaxPost = (url, data, onSuccess, isJSON = false, onError = null) => {
       }
     },
     error: (jqXHR, textStatus, errorThrown) => {
+      N20Busy.endLocal();
+      releaseActionGuard();
       if (isMoveActionRequest && guardEntityId) {
         const guard = window.__n20MovePostGuard;
         const state = guard.byEntity.get(guardEntityId);
@@ -5101,6 +5584,7 @@ const ajaxPost = (url, data, onSuccess, isJSON = false, onError = null) => {
       }
     },
   });
+  return true;
 };
 
 function resolveActionStepType(data) {
@@ -6354,6 +6838,87 @@ function executeKeyboardMovement(entity_uid, action, opts) {
   );
 }
 
+// --- Reaction step windows (Mantle of Inspiration and friends) -----------
+
+/**
+ * Fetch and display the server-rendered step-window prompt. Empty response
+ * means this user controls no windowed creature (or it closed); if a prompt
+ * is currently open for a now-closed window, hide it.
+ */
+function showReactionStepPrompt() {
+  Utils.ajaxGet("/reaction_step", {}, (html) => {
+    if (!html || !String(html).trim()) {
+      if ($("#reaction-modal .reaction-step-prompt").length) {
+        $("#reaction-modal").modal("hide");
+      }
+      return;
+    }
+    $("#reaction-modal .reaction-content").html(html);
+    $("#reaction-modal").modal("show");
+  });
+}
+
+/**
+ * Enter the standard map move flow for the windowed creature. Async offer
+ * (game loop paused by the reaction prompt): the finished path is posted
+ * to /reaction (reaction=step-move) so the granting action re-resolves
+ * with the stored step move and commits everything together. Passive
+ * window: a plain MoveAction that the /action route converts into the
+ * reaction step (full-speed budget, no opportunity attacks, paid with
+ * the reaction).
+ */
+function beginReactionStepMove() {
+  const $prompt = $("#reaction-modal .reaction-step-prompt");
+  const uid = $prompt.attr("data-uid");
+  if (!uid) return;
+  const isAsync = $prompt.attr("data-async") === "1";
+  $("#reaction-modal").modal("hide");
+  const $entityTile = getEntityTile(uid);
+  if (!$entityTile.length) {
+    // Token not rendered on this client's map yet; re-offer the prompt.
+    setTimeout(showReactionStepPrompt, 400);
+    return;
+  }
+  const coords = resolveStackPathCoords($entityTile);
+  moveMode = true;
+  source = { x: coords.x, y: coords.y };
+  accumulatedPath = [];
+  pivotPoints = [];
+  currentPosition = null;
+  lastHoverCoords = null;
+  movePath = [];
+  moveModeCallback = (path) => {
+    if (isAsync) {
+      ajaxPost(
+        "/reaction",
+        { reaction: "step-move", path: JSON.stringify(path) },
+        (data) => {
+          // The server re-commits the granting action with this step and
+          // broadcasts dismiss_reaction (or the next creature's prompt).
+          $("#reaction-modal").modal("hide");
+          refreshTurn();
+        },
+      );
+    } else {
+      ajaxPost(
+        "/action",
+        { id: uid, action: "MoveAction", opts: {}, path, manual_jump: null },
+        (data) => {
+          noteMoveActionCompleted(uid, data);
+          refreshTurn();
+          // Another creature's (or this one's remaining) window may still be open.
+          showReactionStepPrompt();
+        },
+        true,
+      );
+    }
+    moveMode = false;
+    movePath = [];
+    try { globalCtx.clearRect(0, 0, globalCanvas.width, globalCanvas.height); } catch (e) {}
+  };
+  showMapToast("Reaction step: pick a destination.", null, uid, 8000);
+}
+
 function resetKeyboardMovement() {
   keyboardMovementMode = false;
   keyboardMovementSource = null;
@@ -7255,6 +7820,14 @@ $(document).ready(() => {
     $("#reaction-modal").modal("show");
   }
 
+  // Recover an open reaction step window (Mantle of Inspiration) after a
+  // page reload: the socket grant event fired before we were listening.
+  try {
+    showReactionStepPrompt();
+  } catch (stepPromptErr) {
+    console.warn('step window recovery skipped', stepPromptErr);
+  }
+
   socket.on("connect", () => {
     console.log("Connected to the server");
     socket.emit("register", { username });
@@ -7379,13 +7952,62 @@ $(document).ready(() => {
   });
 
   // --- Form & Slider Handlers ---
+  let reactionPostInFlight = false;
   $("#reaction-form").on("submit", (event) => {
     event.preventDefault();
+    if (reactionPostInFlight) return;
     const reaction = $('#reaction-form input[name="reaction"]:checked').val();
+    const $buttons = $("#reaction-modal button, #reaction-modal .btn");
+    reactionPostInFlight = true;
+    $buttons.prop("disabled", true).addClass("btn-busy");
+    const done = () => {
+      reactionPostInFlight = false;
+      $buttons.prop("disabled", false).removeClass("btn-busy");
+    };
     ajaxPost("/reaction", { reaction }, (data) => {
       console.log("Reaction submitted successfully:", data);
+      done();
+      $("#reaction-modal").modal("hide");
+    }, false, (body) => {
+      done();
+      reportPostFailure(body);
+      // The window may already have been resolved elsewhere; drop the modal.
       $("#reaction-modal").modal("hide");
     });
+  });
+
+  // Reaction step window prompt (Mantle of Inspiration and friends):
+  // buttons live inside the server-rendered #reaction-modal partial.
+  $(document).on("click", ".reaction-step-move", function () {
+    beginReactionStepMove();
+  });
+  $(document).on("click", ".reaction-step-skip", function () {
+    if (reactionPostInFlight) return;
+    const $prompt = $("#reaction-modal .reaction-step-prompt");
+    const uid = $prompt.attr("data-uid");
+    if (!uid) return;
+    const $buttons = $("#reaction-modal .reaction-step-prompt button, #reaction-modal .reaction-step-prompt .btn");
+    reactionPostInFlight = true;
+    $buttons.prop("disabled", true).addClass("btn-busy");
+    const done = () => {
+      reactionPostInFlight = false;
+      $buttons.prop("disabled", false).removeClass("btn-busy");
+    };
+    if ($prompt.attr("data-async") === "1") {
+      // Async offer: pass through the standard reaction route so the
+      // game loop resumes and the granting action re-resolves.
+      ajaxPost("/reaction", { reaction: "no-reaction" }, () => {
+        done();
+        $("#reaction-modal").modal("hide");
+      }, false, (body) => { done(); reportPostFailure(body); });
+      return;
+    }
+    ajaxPost("/reaction_step/skip", { entity_uid: uid }, () => {
+      done();
+      $("#reaction-modal").modal("hide");
+      // A second window (another stepped creature) may still be pending.
+      showReactionStepPrompt();
+    }, false, (body) => { done(); reportPostFailure(body); });
   });
 
   $("#modal-1 .modal-content").on("input", ".volume-slider", function () {
@@ -8375,12 +8997,19 @@ $(document).ready(() => {
   });
 
   $(".tiles-container").on('click', '.move-quick-action', function (event) {
+    // Never move while measuring (measure_tool.js owns map clicks).
+    if (document.body.classList.contains('measure-mode')) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     event.stopPropagation();
     event.preventDefault();
     executeMoveQuickAction(this);
   });
 
   $(".tiles-container").on("mouseover", ".tile", function () {
+    if (document.body.classList.contains('measure-mode')) return;
     const $tile = $(this);
     const moveDest = resolveStackMovementDest($tile);
     const targetCoords = resolveStackTargetCoords($tile);
@@ -8913,8 +9542,9 @@ $(document).ready(() => {
     enqueueTileRefresh({ is_setup: true });
   });
 
-  $("#start-match").click(() => {
-    ajaxPost(
+  $("#start-match").click(function () {
+    postWithBusyButton(
+      $(this),
       "/battle",
       { battle_turn_order: [] },
       () => {
@@ -8924,6 +9554,7 @@ $(document).ready(() => {
         enqueueTileRefresh({ is_setup: false, pov: false, x: 0, y: 0 });
       },
       true,
+      (body) => reportPostFailure(body),
     );
   });
 
@@ -8961,7 +9592,7 @@ $(document).ready(() => {
 
   $("#hide-combat-log").click(hideConsole);
 
-  $("#start-initiative").click(() => {
+  $("#start-initiative").click(function () {
     const battle_turn_order = $(".turn-order-item")
       .map(function () {
         const { id } = $(this).data();
@@ -8970,20 +9601,22 @@ $(document).ready(() => {
         return { id, group, controller };
       })
       .get();
-    ajaxPost(
+    postWithBusyButton(
+      $(this),
       "/battle",
       { battle_turn_order },
       (data) => {
         $(".add-to-turn-order").hide();
       },
       true,
+      (body) => reportPostFailure(body),
     );
   });
 
-  $("#end-battle").click(() => {
-    ajaxPost("/stop", {}, (data) => {
+  $("#end-battle").click(function () {
+    postWithBusyButton($(this), "/stop", {}, () => {
       console.log("Battle stopped successfully");
-    });
+    }, false, (body) => reportPostFailure(body));
   });
 
   $(".tiles-container").on("click", ".add-to-turn-order", function (event) {
@@ -9000,11 +9633,11 @@ $(document).ready(() => {
       $item.remove();
       return;
     }
-    ajaxPost("/remove_from_battle", { entity_uid: entity_uid }, (data) => {
+    postWithBusyButton($(this), "/remove_from_battle", { entity_uid: entity_uid }, (data) => {
       // The DOM row will be replaced when the server-side broadcast
       // triggers a turn-order refresh; remove eagerly for snappier UX.
       $item.remove();
-    });
+    }, false, (body) => reportPostFailure(body));
   });
 
   $("#turn-order").on("click", ".token-image", function () {
@@ -9012,17 +9645,24 @@ $(document).ready(() => {
   });
 
   // #next-turn sits in the DM controls bar, outside #turn-order.
+  // The POST returns as soon as the game loop is scheduled, so a click
+  // cooldown complements the busy-disable: spamming it must never force-
+  // advance several combatants at once.
+  let lastNextTurnAt = 0;
   $("#battle-turn-order").on("click", "#next-turn", function () {
-    ajaxPost("/next_turn", {}, (data) => {
+    const now = Date.now();
+    if (now - lastNextTurnAt < 800) return;
+    lastNextTurnAt = now;
+    postWithBusyButton($(this), "/next_turn", {}, (data) => {
       console.log("Next turn request successful:", data);
-    });
+    }, false, (body) => reportPostFailure(body));
   });
 
   $("#turn-order").on("click", ".end-held-turn", function (e) {
     e.preventDefault();
     e.stopPropagation();
-    $(this).prop("disabled", true);
-    ajaxPost("/end_turn", {}, () => refreshTurnOrder());
+    // Same single-flight rules as the player End Turn button.
+    requestEndTurn($(this));
   });
 
   $("#turn-order").on("change", ".dm-pacing-toggle", function () {
@@ -10900,10 +11540,16 @@ $(document).ready(() => {
   // the System One decision model. Availability is decided server-side
   // (the button only renders when a decision provider is live).
   // ------------------------------------------------------------------
-  const instructionRun = { active: false, timer: null };
+  const instructionRun = {
+    active: false, timer: null, detached: false, entityUid: null, text: null,
+  };
 
   function stopInstructionRun() {
+    if (instructionRun.detached) setActionBarSuppressed(false);
     instructionRun.active = false;
+    instructionRun.detached = false;
+    instructionRun.entityUid = null;
+    instructionRun.text = null;
     if (instructionRun.timer) {
       clearTimeout(instructionRun.timer);
       instructionRun.timer = null;
@@ -10913,6 +11559,7 @@ $(document).ready(() => {
   function openInstructionModal(entityUid) {
     stopInstructionRun();
     $('#instructionModal').remove();
+    instructionRun.entityUid = entityUid;
 
     const modalHtml = `
       <div id="instructionModal" class="modal fade in" tabindex="-1" role="dialog"
@@ -10970,10 +11617,40 @@ $(document).ready(() => {
     }
 
     function finish(reason) {
+      const wasDetached = instructionRun.detached;
       stopInstructionRun();
       setRunning(false);
-      if (reason) $status.text(reason);
+      if (wasDetached) {
+        // The run was living in bottom toasts only: end the echo there.
+        if (reason) showBottomToast(reason);
+      } else if (reason) {
+        $status.text(reason);
+      }
       try { refreshTurn(); } catch (e) { /* noop */ }
+      try { scheduleRefreshMap(); } catch (e) { /* noop */ }
+    }
+
+    // Once the run is accepted, get out of the way: hide the instruct panel
+    // and the action bar, focus the map on the acting entity, and let each
+    // step surface as a bottom toast.
+    function detachForExecution(instruction) {
+      if (instructionRun.detached) return;
+      instructionRun.detached = true;
+      setActionBarSuppressed(true);
+      $modal.remove();
+      try { centerOnEntityId(entityUid); } catch (e) { /* noop */ }
+      if (instruction) {
+        showBottomToast('Instruction: ' + instruction, {
+          actionLabel: 'Stop',
+          onAction: function () {
+            stopInstructionRun();
+            ajaxPost('/instruction/stop', {}, () => {
+              try { refreshTurn(); } catch (e) { /* noop */ }
+            }, true);
+            showBottomToast('Instruction stopped.');
+          },
+        });
+      }
     }
 
     function scheduleNext() {
@@ -10991,8 +11668,12 @@ $(document).ready(() => {
       if (!instructionRun.active) return;
       data = data || {};
       if (data.status === 'step') {
-        addLogLine('\u2713 ' + ((data.step && data.step.label) || 'action'));
-        $status.text('Deciding next step... (' + data.steps + ')');
+        const label = (data.step && data.step.label) || 'action';
+        addLogLine('\u2713 ' + label);
+        if (!instructionRun.detached) detachForExecution(instructionRun.text);
+        showBottomToast('\u2713 ' + label);
+        // Reflect the executed step on the map immediately (tiles, tokens).
+        try { scheduleRefreshMap(); } catch (e) { /* noop */ }
         scheduleNext();
         return;
       }
@@ -11006,9 +11687,22 @@ $(document).ready(() => {
         finish('Turn ended.');
         return;
       }
+      if (data.status === 'waiting_for_reaction') {
+        // The step opened a reaction prompt (VTT reaction modal is already
+        // on screen via the socket event); the run itself is over.
+        addLogLine(data.reason || 'Reaction required.', 'text-muted');
+        finish(data.reason || 'Reaction required.');
+        return;
+      }
       // error or unknown
-      $status.text(data.message || data.reason || 'The instruction stopped.');
+      const msg = data.message || data.reason || 'The instruction stopped.';
+      const wasDetached = instructionRun.detached;
       finish();
+      if (wasDetached) {
+        showBottomToast(msg, { error: true, duration: 8000 });
+      } else {
+        $status.text(msg);
+      }
     }
 
     function run() {
@@ -11020,6 +11714,7 @@ $(document).ready(() => {
       $log.empty();
       $status.text('Starting...');
       instructionRun.active = true;
+      instructionRun.text = instruction;
       setRunning(true);
       addLogLine('Instruction: ' + instruction);
       ajaxPost('/instruction', { id: entityUid, instruction }, handle, true, handle);
@@ -11208,13 +11903,44 @@ $(document).ready(() => {
       globalCtx.clearRect(0, 0, globalCanvas.width, globalCanvas.height);
       $(".tile").css("border", "none");
     }
+    // Instant feedback + double-press protection: mark the pressed button
+    // pending and lock the whole action bar until the server answers, so a
+    // second click (or hotkey) cannot queue a second action. The bar is
+    // rebuilt by the post-action refresh; errors restore it right away.
+    if (actionBarPendingCount > 0) {
+      return; // an action POST from this bar is already in flight
+    }
     const dataPayload = { id: entity_uid, action, opts };
-    ajaxPost(
+    actionBarPendingCount += 1;
+    $button.addClass('action-pending');
+    $(".actions-container").addClass("action-bar-pending");
+    let actionBarPendingCleared = false;
+    const clearActionPending = () => {
+      if (actionBarPendingCleared) return;
+      actionBarPendingCleared = true;
+      actionBarPendingCount = Math.max(0, actionBarPendingCount - 1);
+      $button.removeClass('action-pending');
+      if (actionBarPendingCount === 0) {
+        $(".actions-container").removeClass("action-bar-pending");
+      }
+    };
+    const sent = ajaxPost(
       "/action",
       dataPayload,
-      (data) => handleAction(entity_uid, action, opts, coordsx, coordsy, data),
+      (data) => {
+        clearActionPending();
+        handleAction(entity_uid, action, opts, coordsx, coordsy, data);
+      },
       true,
+      (body) => {
+        clearActionPending();
+        const message = (body && (body.message || body.error)) || null;
+        if (typeof Utils !== 'undefined' && Utils.showToast) {
+          Utils.showToast(message || 'That action could not be completed.');
+        }
+      },
     );
+    if (!sent) clearActionPending();
   });
 
   // Add keyboard event handler for movement
@@ -11328,35 +12054,8 @@ $(document).ready(() => {
     enqueueTileRefresh({ is_setup: !!battle_setup });
   });
 
-  /**
-   * End the current turn, once. The turn dock / action bar only re-render when
-   * the socket 'turn' event lands, so rapid repeat clicks used to fire several
-   * /end_turn posts and end the *next* combatants' turns as well. One request
-   * is in flight at a time; the server rejects repeats too.
-   */
-  let endTurnInFlight = false;
-  function requestEndTurn($button) {
-    if (endTurnInFlight) return;
-    endTurnInFlight = true;
-    const wasDisabled = !!($button && $button.prop("disabled"));
-    if ($button && $button.length) $button.prop("disabled", true);
-    const done = () => {
-      endTurnInFlight = false;
-      if ($button && $button.length && !wasDisabled) $button.prop("disabled", false);
-    };
-    ajaxPost("/end_turn", {}, () => {
-      done();
-      // Rebuild the dock now: it must show the new turn's controls (or
-      // "Waiting for ..." for everyone else), not a stale End Turn button.
-      try { refreshTurn(); } catch (e) { /* socket 'turn' event covers this */ }
-    }, false, (jqXHR) => {
-      done();
-      reportEndTurnBlocked(jqXHR);
-      // The click may have raced the turn change; drop the stale button.
-      try { refreshTurn(); } catch (e) { /* ignore */ }
-    });
-  }
-
+  // requestEndTurn / reportEndTurnBlocked are top-level (see above), so the
+  // dock/action-bar handlers below and tests share one implementation.
   $(".game-turn-container").on("click", "#player-end-turn", function () {
     requestEndTurn($(this));
   });
@@ -11387,32 +12086,6 @@ $(document).ready(() => {
     $(".popover-menu").hide();
     closeCenterActionBar();
   });
-
-  /**
-   * /end_turn answered 409 (pending reaction window / legendary phase /
-   * DM-held turn). Surface why, and try to render the pending reaction UI in
-   * case this client missed the socket 'reaction' event — without it nobody
-   * can answer and combat waits forever.
-   */
-  function reportEndTurnBlocked(jqXHR) {
-    let message = null;
-    try {
-      const payload = jqXHR && (jqXHR.responseJSON
-        || (jqXHR.responseText ? JSON.parse(jqXHR.responseText) : null));
-      message = (payload && (payload.message || payload.error)) || null;
-    } catch (e) { /* noop */ }
-    if (typeof Utils !== "undefined" && Utils.showToast && message) {
-      Utils.showToast(message);
-    }
-    if (jqXHR && jqXHR.status === 409) {
-      Utils.ajaxGet("/reaction", {}, (dataHtml) => {
-        if (dataHtml && String(dataHtml).trim()) {
-          $("#reaction-modal .reaction-content").html(dataHtml);
-          $("#reaction-modal").modal("show");
-        }
-      });
-    }
-  }
 
   $(".floating-window").on("click", function () {
     let maxZIndex = 0;
@@ -11583,42 +12256,37 @@ $(document).ready(() => {
 
     $('#submitTalk').off('click').on('click', function () {
       const message = $('#talkMessage').val().trim();
-      if (message) {
-        const selectedTargets = [];
-        $('input[name="targets"]:checked').each(function () {
-          selectedTargets.push($(this).val());
-        });
+      if (!message) return;
+      const selectedTargets = [];
+      $('input[name="targets"]:checked').each(function () {
+        selectedTargets.push($(this).val());
+      });
 
-        const noSpecificTarget = $('#noSpecificTarget').is(':checked');
-        const selectedLanguage = $('#languageSelect').val();
-        const selectedVolume = $('input[name="speechVolume"]:checked');
-        const requestedVolume = selectedVolume.val() || 'normal';
-        const volume = Chat.getEffectiveConversationVolume(message, requestedVolume);
-        const distance_ft = Chat.speechDistanceForVolume(volume);
+      const noSpecificTarget = $('#noSpecificTarget').is(':checked');
+      const selectedLanguage = $('#languageSelect').val();
+      const selectedVolume = $('input[name="speechVolume"]:checked');
+      const requestedVolume = selectedVolume.val() || 'normal';
+      const volume = Chat.getEffectiveConversationVolume(message, requestedVolume);
+      const distance_ft = Chat.speechDistanceForVolume(volume);
 
-        $.ajax({
-          url: '/talk',
-          type: 'POST',
-          contentType: 'application/json',
-          data: JSON.stringify({
-            entity_id: entityId,
-            message: message,
-            targets: selectedTargets,
-            no_specific_target: noSpecificTarget,
-            language: selectedLanguage,
-            distance_ft: distance_ft,
-            volume: volume
-          }),
-          success: (data) => {
-            if (data.success) {
-              $('#talkModal').modal('hide');
-              $('#talkMessage').val('');
-              $('input[name="targets"]').prop('checked', false);
-              $('#noSpecificTarget').prop('checked', false);
-            }
-          }
-        });
-      }
+      // Busy-disable while pending: the NPC LLM reply can take a while and a
+      // second press would deliver the same line twice.
+      postWithBusyButton($(this), '/talk', {
+        entity_id: entityId,
+        message: message,
+        targets: selectedTargets,
+        no_specific_target: noSpecificTarget,
+        language: selectedLanguage,
+        distance_ft: distance_ft,
+        volume: volume,
+      }, (data) => {
+        if (data.success) {
+          $('#talkModal').modal('hide');
+          $('#talkMessage').val('');
+          $('input[name="targets"]').prop('checked', false);
+          $('#noSpecificTarget').prop('checked', false);
+        }
+      }, true, (body) => reportPostFailure(body));
     });
   }
 

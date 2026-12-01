@@ -35,9 +35,11 @@
                     data-action-descriptor="{{ spell_descriptor(spell.name, primary.at_level) }}"
                     title="{{ spell.label }}{% if spell.base_level > 0 %} ({{ primary.label }}){% endif %}">
               <img src="{{ url_for('static', filename='spells/spell_' + spell.name + '.png') }}"
-                   alt="{{ spell.label }}" class="spell-icon">
+                   alt="{{ spell.label }}" class="spell-icon"
+                   onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
               <span class="action-image-fallback">{{ spell.label }}</span>
             </button>
+            <div class="action-bar-spell-card-label" aria-hidden="true">{{ spell.label }}</div>
             {% if spell.cast_options|length > 1 %}
             <button type="button"
                     class="action-bar-upcast-toggle"
@@ -50,7 +52,6 @@
             {% endif %}
             <button type="button" class="action-bar-pin-btn" title="Pin to Common tab" aria-label="Pin to Common tab" hidden>★</button>
           </div>
-          <div class="action-bar-spell-card-label">{{ spell.label }}</div>
         </div>
         {% if spell.cast_options|length > 1 %}
         <div class="action-bar-upcast-menu" role="menu" hidden>

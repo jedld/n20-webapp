@@ -2,8 +2,11 @@
 
 import os
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
+
+import yaml
 
 WEBAPP_DIR = os.path.join(os.path.dirname(__file__), '..', '..', 'webapp')
 if WEBAPP_DIR not in sys.path:
@@ -172,6 +175,132 @@ class TestActionBarRoutes(unittest.TestCase):
         html = response.get_json()['sections'][0]['html']
         self.assertIn('knockout-toggle', html)
         self.assertIn('data-can-knock-unconscious="1"', html)
+
+    def test_action_buttons_show_labels_without_changing_action_payloads(self):
+        self.battle.set_current_turn(self.fighter)
+        self.fighter.reset_turn(self.battle)
+        client = app.test_client()
+        with client.session_transaction() as sess:
+            sess['username'] = 'dm'
+
+        with patch('webapp.blueprints.helpers.action_bar.get_current_game', return_value=self.current_game), \
+             patch('webapp.blueprints.helpers.action_bar.get_game_session', return_value=self.session), \
+             patch('webapp.blueprints.helpers.action_bar.entity_owners', return_value=['dm']):
+            response = client.get('/actions/batch', query_string={'ids': self.fighter.entity_uid})
+
+        self.assertEqual(response.status_code, 200)
+        html = response.get_json()['sections'][0]['html']
+        self.assertRegex(
+            html,
+            r"data-action-type=\"AttackAction\"[\s\S]*?data-action-opts='[^']+'"
+            r'[\s\S]*?</button>\s*<span class="action-bar-action-label"'
+            r' aria-hidden="true">[^<]+</span>',
+        )
+
+    def test_item_and_spell_icons_have_visible_fallbacks(self):
+        from flask import render_template
+
+        with app.test_request_context():
+            item_html = render_template(
+                '_usable_item_buttons.html',
+                usable_items=[{'name': 'potion', 'label': 'Healing Potion', 'image': 'potion'}],
+                use_item_action=Mock(),
+                item_descriptor=lambda item: 'item-key',
+                entity=self.fighter,
+            )
+            spell_html = render_template(
+                '_spell_tab.html',
+                entity=self.fighter,
+                entity_x=0,
+                entity_y=0,
+                spell_descriptor=lambda name, level: f'{name}:{level}',
+                spell_tab_groups=[{
+                    'level': 0, 'label': 'Cantrips', 'slots': [],
+                    'spells': [{
+                        'name': 'light', 'label': 'Light', 'base_level': 0,
+                        'cast_options': [{'at_level': 0, 'label': 'Cantrip'}],
+                    }],
+                }],
+            )
+
+        for html, label in ((item_html, 'Healing Potion'), (spell_html, 'Light')):
+            self.assertIn("this.nextElementSibling.style.display='flex'", html)
+            self.assertIn(f'<span class="action-image-fallback">{label}</span>', html)
+        self.assertIn('<span class="action-bar-action-label" aria-hidden="true">Healing Potion</span>', item_html)
+        self.assertRegex(
+            spell_html,
+            r'<div class="action-bar-action-wrap action-bar-action-cell"[\s\S]*?'
+            r'<div class="action-bar-spell-card-label" aria-hidden="true">Light</div>'
+            r'[\s\S]*?class="action-bar-pin-btn"',
+        )
+
+    def test_action_bar_preferences_persist_to_character_profile(self):
+        from pathlib import Path
+
+        client = app.test_client()
+        with client.session_transaction() as sess:
+            sess['username'] = 'dm'
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            profile_path = Path(temp_dir) / 'fighter.yml'
+            profile_path.write_text(
+                yaml.safe_dump({
+                    'entity_uid': self.fighter.entity_uid,
+                    'name': self.fighter.name,
+                    'action_bar': {'favorites': ['old_action']},
+                }),
+                encoding='utf-8',
+            )
+            config = {
+                'favorites': ['attack:longsword'],
+                'button_order': {'common': ['attack:longsword']},
+                'tab_order': ['common', 'actions'],
+            }
+            with patch('webapp.blueprints.helpers.action_bar.get_current_game', return_value=self.current_game), \
+                 patch('webapp.blueprints.navigation.get_current_game', return_value=self.current_game), \
+                 patch('webapp.blueprints.navigation.controller_of', return_value=True), \
+                 patch('webapp.blueprints.navigation._action_bar_profile_path', return_value=profile_path):
+                response = client.post(
+                    '/action-bar/preferences',
+                    json={'entity_uid': self.fighter.entity_uid, 'action_bar': config},
+                )
+
+            self.assertEqual(response.status_code, 200)
+            saved = yaml.safe_load(profile_path.read_text(encoding='utf-8'))
+            self.assertEqual(saved['action_bar']['favorites'], config['favorites'])
+            self.assertEqual(saved['action_bar']['button_order'], config['button_order'])
+            self.assertEqual(self.fighter.properties['action_bar'], saved['action_bar'])
+
+    def test_instruct_button_renders_in_tab_nav_row(self):
+        """Instruct sits in the tab row (like Common/All/Spells), not inside
+        the Common panel: it stays visible on every tab and is never clipped
+        by the collapsed bar when a full combat action list fills Common."""
+        client = app.test_client()
+        with client.session_transaction() as sess:
+            sess['username'] = 'dm'
+
+        fake_provider = Mock()
+        with patch('webapp.blueprints.helpers.action_bar.get_current_game', return_value=self.current_game), \
+             patch('webapp.blueprints.helpers.action_bar.get_game_session', return_value=self.session), \
+             patch('webapp.blueprints.helpers.action_bar.entity_owners', return_value=['dm']), \
+             patch('webapp.blueprints.helpers.instruction_follow.instruction_decision_provider',
+                   return_value=fake_provider):
+            response = client.get(
+                '/actions/batch',
+                query_string={'ids': self.fighter.entity_uid},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        html = response.get_json()['sections'][0]['html']
+        self.assertIn('action-instruction', html)
+        # The button must appear inside <nav class="action-bar-tab-nav">,
+        # i.e. before the first tab panel opens.
+        nav_at = html.find('action-bar-tab-nav')
+        btn_at = html.find('class="action-instruction"')
+        first_panel_at = html.find('<section class="action-bar-tab-panel"')
+        self.assertGreater(nav_at, -1)
+        self.assertGreater(btn_at, nav_at)
+        self.assertLess(btn_at, first_panel_at)
 
 
 if __name__ == '__main__':

@@ -3,14 +3,18 @@
 Extracted from webapp/app.py.
 Routes: /, /command, /reload_map, /response, /focus, /switch_map,
         /path, /path/cost_map, /jump_info, /refresh-portraits,
-        /update, /map_state, /mark_note_read, /party/invite, /party/sidekick_follow
+        /update, /map_state, /mark_note_read, /action-bar/preferences,
+        /party/invite, /party/sidekick_follow
 """
 import json
 import os
 import random
 import threading
 import time
+from pathlib import Path
 from collections import OrderedDict
+
+import yaml
 
 # Timing instrumentation toggle — set N20_DEBUG_TIMING=1 to log per-step timings.
 _DEBUG_TIMING = bool(int(os.environ.get('N20_DEBUG_TIMING', '0')))
@@ -72,11 +76,97 @@ from .helpers.special_effects import (
     has_enabled_effect_payloads,
 )
 from .helpers.template_globals import (
+    controller_of,
     entities_controlled_by,
     visible_log_messages_for_username,
 )
 
 navigation_bp = Blueprint('navigation', __name__)
+
+
+def _action_bar_profile_path(entity_uid):
+    """Find the campaign-local character sheet for a persistent loadout."""
+    root = Path(get_game_session().root_path).resolve()
+    characters_root = root / 'characters'
+    if not characters_root.is_dir():
+        return None
+    for path in characters_root.glob('*.yml'):
+        try:
+            data = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+        except (OSError, yaml.YAMLError):
+            continue
+        if str(data.get('entity_uid') or path.stem) == str(entity_uid):
+            return path
+    return None
+
+
+def _sanitize_action_bar_config(payload):
+    """Keep the profile field small and limited to action-bar preferences."""
+    if not isinstance(payload, dict):
+        raise ValueError('action_bar must be an object')
+    result = {}
+    for key in ('default_tab',):
+        value = payload.get(key)
+        if value is not None:
+            result[key] = str(value)[:32]
+    for key in ('favorites', 'common_action_types', 'tab_order'):
+        value = payload.get(key)
+        if value is not None:
+            if not isinstance(value, list) or len(value) > 200:
+                raise ValueError(f'{key} must be a list')
+            result[key] = [str(item)[:240] for item in value]
+    button_order = payload.get('button_order')
+    if button_order is not None:
+        if not isinstance(button_order, dict) or len(button_order) > 20:
+            raise ValueError('button_order must be an object')
+        result['button_order'] = {}
+        for tab, descriptors in button_order.items():
+            if not isinstance(descriptors, list) or len(descriptors) > 200:
+                raise ValueError('button_order entries must be lists')
+            result['button_order'][str(tab)[:32]] = [str(item)[:1000] for item in descriptors]
+    return result
+
+
+@navigation_bp.route('/action-bar/preferences', methods=['POST'])
+def save_action_bar_preferences():
+    if not session.get('username'):
+        return jsonify(error='Not logged in'), 401
+    payload = request.get_json(silent=True) or {}
+    entity_uid = str(payload.get('entity_uid') or '').strip()
+    if not entity_uid:
+        return jsonify(error='entity_uid is required'), 400
+    username = session['username']
+    if 'dm' not in user_role() and not controller_of(entity_uid, username):
+        return jsonify(error='Forbidden'), 403
+
+    entity = get_current_game().get_entity_by_uid(entity_uid)
+    if entity is None or not isinstance(getattr(entity, 'properties', None), dict):
+        return jsonify(error='Character not found'), 404
+    try:
+        updates = _sanitize_action_bar_config(payload.get('action_bar'))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+
+    profile_path = _action_bar_profile_path(entity_uid)
+    if profile_path is None:
+        return jsonify(error='Character profile is not campaign-local'), 409
+    try:
+        document = yaml.safe_load(profile_path.read_text(encoding='utf-8')) or {}
+        current = document.get('action_bar') or {}
+        if not isinstance(current, dict):
+            current = {}
+        current.update(updates)
+        document['action_bar'] = current
+        profile_path.write_text(
+            yaml.safe_dump(document, sort_keys=False, allow_unicode=True),
+            encoding='utf-8',
+        )
+    except (OSError, yaml.YAMLError) as exc:
+        get_logger().exception('Failed to save action-bar preferences for %s', entity_uid)
+        return jsonify(error=f'Failed to save action-bar preferences: {exc}'), 500
+
+    entity.properties['action_bar'] = current
+    return jsonify(status='ok', action_bar=current)
 
 # In-process per-user LRU cache for /path responses; bounded to keep memory
 # flat under sustained mouse hover.
@@ -692,6 +782,24 @@ def _resolve_path_source(battle_map, battle, username, source_x, source_y):
     return None, source_x, source_y
 
 
+def _step_window_budget(entity, battle):
+    """Movement budget (feet) from an open reaction step window (Mantle of
+    Inspiration, natural20/utils/reaction_steps.py), when this creature is
+    moving outside of its own turn and still has its reaction. None = n/a."""
+    if battle is None or entity is None:
+        return None
+    try:
+        from natural20.utils import reaction_steps
+        if battle.current_turn() is entity:
+            return None
+        window = reaction_steps.step_window(entity, battle)
+        if not window or not entity.has_reaction(battle):
+            return None
+        return int(window.get('feet') or 0) or None
+    except Exception:
+        return None
+
+
 @navigation_bp.route('/path', methods=['GET'], endpoint='compute_path')
 def compute_path():
     _t0 = time.perf_counter()
@@ -775,6 +883,7 @@ def compute_path():
 
     # Step 2: Cache lookup
     _t_cache = time.perf_counter()
+    _step_budget = _step_window_budget(entity, battle)
     cache_key = (
         id(battle_map),
         getattr(entity, 'entity_uid', lambda: None)()
@@ -786,6 +895,7 @@ def compute_path():
         bool(allow_stack_descent),
         dest_map_name or '',
         getattr(battle, 'legendary_phase', None) or '',
+        _step_budget or '',
     )
     user_key = session.get('username') or 'anonymous'
     proc_cache = _PATH_RESPONSE_CACHE.setdefault(user_key, OrderedDict())
@@ -801,6 +911,11 @@ def compute_path():
     if battle and entity in getattr(battle, 'entities', {}):
         available_movement = entity.available_movement(battle)
         can_move = not entity.unconscious() and available_movement > 0
+        # A reaction step window (Mantle of Inspiration) grants a fresh
+        # full-speed budget when moving out of turn.
+        if _step_budget and _step_budget > (available_movement or 0):
+            available_movement = _step_budget
+            can_move = not entity.unconscious()
     else:
         # Exploration: uncapped path budget when able to move, but speed 0
         # (shell defense, restrained, etc.) must still forbid movement.
@@ -1005,9 +1120,13 @@ def path_cost_map():
     if entity is None:
         return jsonify(error='No entity at source'), 400
 
+    _step_budget = _step_window_budget(entity, battle)
     if battle and entity in getattr(battle, 'entities', {}):
         available_movement = entity.available_movement(battle)
         can_move = not entity.unconscious() and available_movement > 0
+        if _step_budget and _step_budget > (available_movement or 0):
+            available_movement = _step_budget
+            can_move = not entity.unconscious()
     else:
         speed = entity.speed() if hasattr(entity, 'speed') else 0
         can_move = not entity.unconscious() and speed > 0
@@ -1027,6 +1146,7 @@ def path_cost_map():
         int(source_x),
         int(source_y),
         getattr(battle, 'legendary_phase', None) or '',
+        _step_budget or '',
     )
 
     _t_cache = time.perf_counter()

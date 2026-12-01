@@ -144,6 +144,20 @@ button.vtt-menu-item:focus {
   color: #b45309;
 }
 
+/* View-section toggles (minimap.js / measure_tool.js) mark their menu item
+   while the tool is open: Minimap gets .is-active, Measure gets .active. */
+#minimap-toggle.is-active,
+#measure-toggle.active {
+  background: #f3e4c8;
+  color: #b45309;
+  box-shadow: inset 3px 0 0 #b45309;
+}
+
+#minimap-toggle.is-active .vtt-menu-label,
+#measure-toggle.active .vtt-menu-label {
+  font-weight: 700;
+}
+
 .vtt-menu-item--danger {
   color: #b91c1c;
 }
@@ -727,12 +741,22 @@ button.vtt-menu-item:focus {
   color: #fff5df;
 }
 
+#centerActionBar button:focus-visible {
+  outline: 2px solid #ffd76a;
+  outline-offset: 2px;
+}
+
 .action-bar-tab-panels {
   min-height: 0;
 }
 
 .action-bar-tab-panel {
   overflow-x: auto;
+}
+
+.action-bar-tab-panel table {
+  margin: 0;
+  border-spacing: 0;
 }
 
 .action-bar-tab-panel[hidden] {
@@ -742,11 +766,25 @@ button.vtt-menu-item:focus {
 .action-bar-action-wrap {
   position: relative;
   display: inline-flex;
-  align-items: flex-start;
+  flex-direction: column;
+  align-items: center;
   gap: 2px;
 }
 
+.action-bar-action-label {
+  width: 68px;
+  color: #f4ead9;
+  font-size: 11px;
+  line-height: 1.2;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
 .action-bar-pin-btn {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  z-index: 3;
   display: none;
   border: none;
   background: rgba(0, 0, 0, 0.45);
@@ -782,6 +820,38 @@ button.vtt-menu-item:focus {
   transition: opacity 0.15s ease, box-shadow 0.15s ease;
 }
 
+.action-bar-customize-mode .action-bar-tab-panel table {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fill, minmax(78px, 1fr));
+  align-items: start;
+  gap: 5px;
+  padding: 5px;
+  border: 1px dashed rgba(214, 165, 72, 0.38);
+  border-radius: 8px;
+  background: rgba(214, 165, 72, 0.04);
+}
+
+#centerActionBar .action-bar-customize-mode .action-bar-tab-panel table,
+#centerActionBar .action-bar-tabs.action-bar-customize-mode .action-bar-tab-panel table {
+  display: grid !important;
+}
+
+.action-bar-customize-mode .action-bar-tab-panel tbody,
+.action-bar-customize-mode .action-bar-tab-panel tr {
+  display: contents;
+}
+
+.action-bar-customize-mode .action-bar-tab-panel .action-bar-action-cell {
+  min-width: 0;
+  padding: 2px;
+  border-radius: 6px;
+}
+
+.action-bar-customize-mode .action-bar-tab-panel .action-bar-action-cell:hover {
+  background: rgba(214, 165, 72, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(214, 165, 72, 0.35);
+}
+
 .action-bar-customize-mode .action-bar-action-cell:active {
   cursor: grabbing;
 }
@@ -807,7 +877,7 @@ button.vtt-menu-item:focus {
   letter-spacing: 0.05em;
   text-transform: uppercase;
   color: #f3dfbb;
-  padding: 4px 0;
+  padding: 6px 10px;
   border-bottom: 1px solid rgba(228, 201, 149, 0.16);
   margin-bottom: 4px;
 }
@@ -821,6 +891,11 @@ button.vtt-menu-item:focus {
 .action-bar-all-table {
   width: 100%;
   margin-bottom: 8px;
+}
+
+.action-bar-all-table .action-bar-action-cell {
+  padding: 2px 4px 2px 0;
+  vertical-align: top;
 }
 
 .action-bar-spell-groups {
@@ -922,7 +997,7 @@ button.vtt-menu-item:focus {
 .action-bar-upcast-toggle {
   position: absolute;
   top: -3px;
-  right: -3px;
+  right: calc(50% - 26px);
   width: 18px;
   height: 18px;
   padding: 0;
@@ -1007,11 +1082,11 @@ button.vtt-menu-item:focus {
 }
 
 .action-bar-spell-card-label {
-  max-width: 72px;
-  font-size: 9px;
-  line-height: 1.15;
+  width: 76px;
+  font-size: 11px;
+  line-height: 1.2;
   text-align: center;
-  color: rgba(244, 234, 217, 0.78);
+  color: #f4ead9;
   word-break: break-word;
 }
 
@@ -1096,13 +1171,46 @@ button.vtt-menu-item:focus {
   display: inline-flex;
 }
 
+/* Keep the server-rendered rows for customization, but wrap their cells to
+   the space available rather than fixing each row at six or ten actions. */
+#centerActionBar .action-bar-tab-panel table {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+}
+
+#centerActionBar .action-bar-tab-panel .action-bar-knockout-cell {
+  align-self: flex-start;
+}
+
+#centerActionBar .action-bar-tab-panel tbody,
+#centerActionBar .action-bar-tab-panel tr:not([hidden]) {
+  display: contents;
+}
+
+#centerActionBar .action-bar-tab-panel tr[hidden] {
+  display: none;
+}
+
+#centerActionBar .action-bar-tab-panel td {
+  padding: 0;
+  vertical-align: top;
+}
+
+#centerActionBar .action-bar-tab-panel .action-bar-group-label {
+  flex-basis: 100%;
+}
+
 .center-action-entry .action-button.action-image {
-  padding: 2px;
+  padding: 0;
+  margin-bottom: 0;
 }
 
 .center-action-entry .action-button.action-image > img {
-  width: clamp(34px, 4.4vw, 46px) !important;
-  height: clamp(34px, 4.4vw, 46px) !important;
+  width: clamp(32px, 4vw, 42px) !important;
+  height: clamp(32px, 4vw, 42px) !important;
 }
 
 .center-action-entry .spell-level-row .level-slot-container,
@@ -1118,6 +1226,22 @@ button.vtt-menu-item:focus {
   width: 100% !important;
   height: 100% !important;
   font-size: 10px;
+}
+
+.center-action-entry .action-bar-action-cell {
+  padding: 0;
+}
+
+.center-action-entry .action-bar-action-label {
+  width: 68px;
+  font-size: 10px;
+}
+
+.action-bar-end-turn-label {
+  display: block;
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.2;
 }
 
 .hotkey-capable-action {
@@ -1327,6 +1451,96 @@ button.vtt-menu-item:focus {
   background-color: #ffffff;
 }
 
+/* Minimize / expand toggle (static/turn_order_minimize.js). Collapses the
+   window to just its header bar so it stops covering the battlefield; the
+   state persists in localStorage across reloads. */
+#battle-turn-order .turn-order-minimize {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  line-height: 1;
+  border: none;
+  border-radius: 12px;
+  background-color: rgba(255, 255, 255, 0.9);
+  color: #2c5aa0;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  z-index: 6;
+}
+
+#battle-turn-order .turn-order-minimize:hover {
+  background-color: #ffffff;
+}
+
+/* "Roll Initiative" (no battle yet) sits left of the minimize button. */
+#battle-turn-order .header .btn-group {
+  right: 40px;
+}
+
+#battle-turn-order.minimized {
+  height: auto !important;
+  min-height: 0;
+  resize: none;
+  overflow: hidden;
+}
+
+#battle-turn-order.minimized .header {
+  position: static;
+}
+
+#battle-turn-order.minimized .dm-controls-bar,
+#battle-turn-order.minimized #turn-order {
+  display: none;
+}
+
+/* Round indicator — D&D 5e counts combat rounds from 1; initiative order
+   repeats within each numbered round. Rendered by battle.html at the top
+   of #turn-order, so it updates on every turn-order refresh, for all roles. */
+#battle-turn-order .round-indicator {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 7px 12px;
+  background: linear-gradient(135deg, #243b55 0%, #16222f 100%);
+  border-bottom: 2px solid #ffc107;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+  color: #e8edf4;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  user-select: none;
+}
+
+#battle-turn-order .round-indicator-icon {
+  display: inline-flex;
+  color: #ffc107;
+  filter: drop-shadow(0 0 4px rgba(255, 193, 7, 0.45));
+}
+
+#battle-turn-order .round-indicator-label {
+  opacity: 0.85;
+}
+
+#battle-turn-order .round-indicator-number {
+  min-width: 22px;
+  padding: 2px 10px;
+  border: 1px solid rgba(255, 193, 7, 0.65);
+  border-radius: 12px;
+  background: rgba(255, 193, 7, 0.15);
+  color: #ffd700;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-align: center;
+}
+
 #battle-turn-order .turn-order-item {
   padding: 8px 10px;
   border-bottom: 1px solid #e9ecef;
@@ -1347,10 +1561,18 @@ button.vtt-menu-item:focus {
   border-bottom: none;
 }
 
-#battle-turn-order .active {
-  background: linear-gradient(90deg, #2c5aa0 0%, #3a6fbf 100%) !important;
-  color: #ffffff !important;
-  box-shadow: inset 3px 0 0 #ffc107;
+/* Active turn — "champion's banner": deep crimson brocade with gold trim,
+   a faint d20 watermark and a glowing ring around the combatant's token,
+   instead of a plain blue highlight. */
+#battle-turn-order .turn-order-item.active {
+  position: relative;
+  background:
+    url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%20fill='none'%20stroke='%23ffd700'%20stroke-opacity='0.3'%20stroke-width='1.1'%20stroke-linejoin='round'%3E%3Cpath%20d='M12%202.5%2020.2%207.25v9.5L12%2021.5%203.8%2016.75v-9.5Z'/%3E%3Cpath%20d='M12%206.8%2016%2014.2H8Z'/%3E%3C/svg%3E") right 44px center / 34px 34px no-repeat,
+    repeating-linear-gradient(135deg, rgba(255, 215, 0, 0.07) 0 8px, rgba(255, 215, 0, 0) 8px 16px),
+    linear-gradient(90deg, #5f0f1e 0%, #7c1a2c 55%, #a02b3f 100%) !important;
+  color: #fff6e0 !important;
+  box-shadow: inset 4px 0 0 #ffc107, 0 0 10px rgba(255, 193, 7, 0.3);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
 }
 
 #battle-turn-order .active .btn {
@@ -1373,10 +1595,15 @@ button.vtt-menu-item:focus {
   text-decoration: none;
 }
 
-/* Top of the Round Indicator — gold left border pulse + subtle background glow */
+/* Top of the Round Indicator — gold left border pulse + subtle background glow.
+   The background glow skips .active rows so the champion's banner still shows
+   at the top of a round (the gold border + own pulse remains). */
 #battle-turn-order .turn-order-item.top-of-round {
   position: relative;
   border-left: 5px solid #ffc107 !important;
+}
+
+#battle-turn-order .turn-order-item.top-of-round:not(.active) {
   background: linear-gradient(90deg, rgba(255, 193, 7, 0.12) 0%, rgba(255, 248, 220, 0.06) 40%, transparent 100%) !important;
   animation: top-of-round-pulse 1.8s ease-in-out infinite;
 }
@@ -1421,7 +1648,7 @@ button.vtt-menu-item:focus {
 
 #battle-turn-order .turn-order-item.top-of-round.active .entity-label,
 #battle-turn-order .turn-order-item.top-of-round.active {
-  color: #ffffff !important;
+  color: #fff6e0 !important;
 }
 
 #battle-turn-order .turn-order-item.top-of-round.active::before {
@@ -1823,7 +2050,8 @@ input.initiative-text {
 
 }
 
-/* Class resource pools panel (collapsible, lives under the turn indicators) */
+/* Class resource pools panel (collapsible, directly under the End Turn
+   button, above the action/movement indicators) */
 .game-turn-container .resource-pools-panel {
   pointer-events: none;
   margin-top: 8px;
@@ -2650,8 +2878,18 @@ body.aoe-point-targeting .tile .brightness-overlay {
 }
 
 #battle-turn-order .turn-order-item.active .token-image {
-  border-color: #ffc107;
+  border-color: #ffd700;
   box-shadow: 0 0 8px rgba(255, 193, 7, 0.5);
+  animation: active-token-glow 2.2s ease-in-out infinite;
+}
+
+@keyframes active-token-glow {
+  0%, 100% {
+    box-shadow: 0 0 6px rgba(255, 193, 7, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 12px rgba(255, 215, 0, 0.8);
+  }
 }
 
 .entity-label {
@@ -2666,7 +2904,9 @@ body.aoe-point-targeting .tile .brightness-overlay {
 }
 
 #battle-turn-order .turn-order-item.active .entity-label {
-  color: #ffffff;
+  color: #fff6e0;
+  font-weight: 700;
+  letter-spacing: 0.4px;
 }
 
 .initiative-input,
@@ -2921,8 +3161,8 @@ input.initiative-input.form-control {
 }
 
 .center-action-entry .knockout-toggle {
-  width: clamp(34px, 4.4vw, 46px);
-  height: clamp(34px, 4.4vw, 46px);
+  width: clamp(32px, 4vw, 42px);
+  height: clamp(32px, 4vw, 42px);
 }
 
 .center-action-entry .knockout-attack-overlay {
@@ -3813,14 +4053,27 @@ body.highlight-doors .tile.tile-door-highlight {
   border-radius: 5px;
 }
 
+/* Instruct sits in the action-bar tab row (next to Common/All/Spells) so it
+   stays visible whatever tab is open, and is never clipped by the collapsed
+   bar when a full combat action list fills the Common tab. Same pill look
+   as the tab buttons, pushed to the far side of the nav. */
 .action-instruction {
-  width: 100%;
-  height: 100%;
-  z-index: 1003;
-  background-color: #dfe8f6;
-  border-radius: 5px;
-  padding: 8px 10px;
-  color: black;
+  margin-left: auto;
+  align-self: center;
+  border: 1px solid rgba(228, 201, 149, 0.35);
+  background: rgba(223, 232, 246, 0.14);
+  color: #dfe8f6;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.action-instruction:hover {
+  background: rgba(223, 232, 246, 0.26);
+  color: #fff;
 }
 
 .action-end-turn.action-end-legendary {
@@ -5085,6 +5338,52 @@ body.dialog-manual-mode-active #dialogChatInput::placeholder {
   color: #fff;
 }
 
+/* Bottom-of-screen toast stack (player-instruction steps and other transient
+   notices shown while panels are hidden). */
+#bottomToaster {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 21000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.bottom-toast {
+  pointer-events: auto;
+  background: rgba(20, 20, 20, 0.92);
+  color: #f2f2f2;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  padding: 6px 14px;
+  border-radius: 16px;
+  font-size: 13px;
+  line-height: 1.25;
+  max-width: 72vw;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+
+.bottom-toast.bottom-toast-error {
+  background: rgba(72, 16, 16, 0.95);
+  border-color: #a33;
+}
+
+.bottom-toast .bottom-toast-action {
+  margin-left: 10px;
+  color: #ffd76a;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+/* Hide the center action bar across turn refreshes while an instruction run
+   executes (plain .hide() would be undone by refreshTurn re-renders). */
+#centerActionBar.action-bar-suppressed {
+  display: none !important;
+}
+
 /* Map Toast (inline toaster near tiles) */
 .map-toast {
   background: rgba(20, 20, 20, 0.9);
@@ -5251,6 +5550,18 @@ body.dialog-manual-mode-active #dialogChatInput::placeholder {
   position: relative;
   width: 100%;
   height: 100%;
+}
+
+/* POV token ring (docs/VTT_3D.md → "POV token ring"): discreet stylized
+   gold band around the token you are currently viewing through. The
+   .is-pov class is applied server-side in map.html on every tile render,
+   so it survives tile refreshes; each user's render is POV-scoped, so the
+   ring only ever appears on their own entity. */
+.entity.is-pov img.npc {
+  box-shadow:
+    0 0 0 2px rgba(255, 213, 79, 0.95),
+    0 0 0 3px rgba(38, 26, 6, 0.55),
+    0 0 10px 2px rgba(255, 193, 7, 0.45);
 }
 
 /* Hover altitude (docs/ELEVATION.md): badge on hovering tokens and a
@@ -6783,6 +7094,111 @@ body.dialog-manual-mode-active #dialogChatInput::placeholder {
 
 .spinning {
   animation: spin 1s linear infinite;
+}
+
+/* --- Server-busy feedback + pressed-button states (docs/UI_RESPONSIVENESS.md) ---
+   One global badge shown while any state-changing POST from this client is
+   in flight, or while the server broadcasts its game loop running
+   (socket 'server_busy'). engine.js N20Busy toggles .is-visible after a
+   short delay, so fast requests never flicker it. */
+.n20-busy-indicator {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-8px);
+  z-index: 11500;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 18px;
+  background: rgba(24, 24, 28, 0.88);
+  color: #fff;
+  font-size: 13px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.n20-busy-indicator.is-visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.n20-busy-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: spin 1s linear infinite;
+}
+
+/* POV-switch feedback (engine.js switchPOV / docs/UI_RESPONSIVENESS.md):
+   while the new POV's tile set re-renders, a chip floats over the map and
+   the tiles dim slightly, so the ~1 s refresh does not look like a freeze. */
+.pov-switch-indicator {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 9500;
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-radius: 20px;
+  background: rgba(24, 24, 28, 0.85);
+  color: #fff;
+  font-size: 14px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+body.pov-switching .pov-switch-indicator {
+  display: flex;
+}
+
+body.pov-switching #tiles-area {
+  opacity: 0.82;
+}
+
+/* The clicked portrait keeps a spinner ring until the new view is applied. */
+.floating-entity-portrait.pov-pending .portrait-image-wrap {
+  outline: 2px solid #ffd76a;
+  outline-offset: 2px;
+}
+
+.floating-entity-portrait.pov-pending .portrait-image-wrap::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #ffd76a;
+  border-radius: 50%;
+  animation: spin 1s linear infinite;
+  pointer-events: none;
+}
+
+/* The pressed action button shows its own pending state while the action bar
+   is locked (.action-bar-pending) until the /action POST resolves. */
+.action-button.action-pending {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.action-bar-pending .action-button,
+.action-bar-pending .action-end-turn {
+  pointer-events: none;
+  opacity: 0.65;
+}
+
+/* Buttons disabled by postWithBusyButton while their POST is in flight. */
+button.btn-busy,
+.btn.btn-busy {
+  cursor: progress;
+  opacity: 0.75;
 }
 
 @keyframes spin {

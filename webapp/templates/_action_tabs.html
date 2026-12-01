@@ -2,7 +2,8 @@
      data-entity-uid="{{ entity.entity_uid }}"
      data-default-tab="{{ action_bar_config.default_tab }}"
      data-tab-order='{{ action_bar_config.tab_order | tojson }}'
-     data-favorites='{{ action_bar_config.favorites | tojson }}'>
+     data-favorites='{{ action_bar_config.favorites | tojson }}'
+     data-button-order='{{ action_bar_config.button_order | tojson }}'>
   <div class="action-bar-tabs-main">
   <nav class="action-bar-tab-nav" role="tablist" aria-label="Action categories">
     <button type="button" class="action-bar-tab-btn is-active" data-tab="common" role="tab" aria-selected="true">Common</button>
@@ -20,6 +21,14 @@
     <button type="button" class="action-bar-tab-btn" data-tab="interact" role="tab" aria-selected="false">Interact</button>
     {% endif %}
     <button type="button" class="action-bar-tab-btn" data-tab="utility" role="tab" aria-selected="false">More</button>
+    {# Instruct lives in the tab row (not inside a tab panel) so it stays
+       visible whatever tab is open, and is never clipped by the collapsed
+       bar when a full combat action list fills the Common tab. #}
+    {% if instruction_available and not legendary_phase %}
+    <button type="button" class="action-instruction" title="Describe an intent; the decision model carries it out step by step">
+      <i class="glyphicon glyphicon-comment"></i> Instruct
+    </button>
+    {% endif %}
   </nav>
 
   <div class="action-bar-tab-panels">
@@ -32,13 +41,11 @@
         {% endif %}
         {% if common_actions %}
         <table>
-          {% if has_melee_knockout %}
+          {% for actions in common_actions | batch(6) %}
           <tr>
-            {% include '_knockout_toggle.html' %}
-          </tr>
-          {% endif %}
-          {% for actions in common_actions | batch(10) %}
-          <tr>
+            {% if loop.first and has_melee_knockout %}
+              {% include '_knockout_toggle.html' %}
+            {% endif %}
             {% for action in actions %}
               {% include '_action_button.html' %}
             {% endfor %}
@@ -74,17 +81,9 @@
             {% if can_end_turn %}
             <button class="action-end-turn" title="End Turn">
               <img src="{{ url_for('static', filename='end_turn.webp') }}" style="width: 50px; height: 50px;">
+              <span class="action-bar-end-turn-label">End Turn</span>
             </button>
             {% endif %}
-          </td>
-        </tr>
-        {% endif %}
-        {% if instruction_available and not legendary_phase %}
-        <tr>
-          <td>
-            <button class="action-instruction button text-center" title="Describe an intent; the decision model carries it out step by step">
-              <i class="glyphicon glyphicon-comment"> Instruct</i>
-            </button>
           </td>
         </tr>
         {% endif %}
@@ -99,15 +98,15 @@
         <p class="action-bar-empty-note">All available actions for this entity.</p>
         {% if common_actions or combat_actions %}
         <table class="action-bar-all-table">
-        {% if has_melee_knockout %}
-        <tr>
-          {% include '_knockout_toggle.html' %}
-        </tr>
-        {% endif %}
         {% if common_actions %}
-        <tr><td colspan="10" class="action-bar-group-label">Common</td></tr>
-        {% for actions in common_actions | batch(10) %}
         <tr>
+          <td colspan="10" class="action-bar-group-label">Common</td>
+        </tr>
+        {% for actions in common_actions | batch(6) %}
+        <tr>
+          {% if loop.first and has_melee_knockout %}
+            {% include '_knockout_toggle.html' %}
+          {% endif %}
           {% for action in actions %}
             {% include '_action_button.html' %}
           {% endfor %}
@@ -115,8 +114,10 @@
         {% endfor %}
         {% endif %}
         {% if combat_actions %}
-        <tr><td colspan="10" class="action-bar-group-label">Other Actions</td></tr>
-        {% for actions in combat_actions | batch(10) %}
+        <tr>
+          <td colspan="10" class="action-bar-group-label">Other Actions</td>
+        </tr>
+        {% for actions in combat_actions | batch(6) %}
         <tr>
           {% for action in actions %}
             {% include '_action_button.html' %}
@@ -142,7 +143,7 @@
         <h4 class="action-bar-group-label" style="margin: 0.5em 0;">Interact</h4>
         <table class="action-bar-all-table">
           <tr>
-            {% for actions in interact_actions | batch(10) %}
+            {% for actions in interact_actions | batch(6) %}
               {% for action in actions if action.__class__.can(entity, battle) %}
                 {% if action.object_action_prompt() %}
                   {% set prompt_message = action.object_action_prompt() %}
@@ -171,7 +172,7 @@
           {% include '_knockout_toggle.html' %}
         </tr>
         {% endif %}
-        {% for actions in combat_actions | batch(10) %}
+        {% for actions in combat_actions | batch(6) %}
         <tr>
           {% for action in actions %}
             {% include '_action_button.html' %}
@@ -200,7 +201,7 @@
     <section class="action-bar-tab-panel" data-tab="interact" role="tabpanel" hidden>
       <table>
         <tr>
-          {% for actions in interact_actions | batch(10) %}
+          {% for actions in interact_actions | batch(6) %}
             {% for action in actions if action.__class__.can(entity, battle) %}
               {% if action.object_action_prompt() %}
                 {% set prompt_message = action.object_action_prompt() %}
