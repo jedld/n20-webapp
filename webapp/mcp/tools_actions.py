@@ -263,6 +263,31 @@ def register(registry: ToolRegistry) -> None:
                 'altitude_ft': float(getattr(ent, 'altitude_ft', 0.0) or 0.0),
             }
 
+        if klass.__name__ in ('MountAction', 'DismountAction', 'MountCommandAction'):
+            action = klass(context.game_session, ent)
+            if klass.__name__ == 'MountAction':
+                if target is None:
+                    raise tool_error('MountAction requires a target mount uid')
+                mode = opts.get('choice', 'controlled')
+                if mode not in ('controlled', 'independent'):
+                    raise tool_error('MountAction opts.choice must be controlled or independent')
+                action.opts['controlled'] = mode == 'controlled'
+                action.target = context.resolve_entity(target)
+            elif klass.__name__ == 'DismountAction':
+                action.target = opts.get('position')
+            else:
+                action.choice = opts.get('choice')
+            if not action.validate(battle_map, battle=battle):
+                raise tool_error('; '.join(action.errors))
+            try:
+                context.current_game.commit_and_update('dm', action, [ent])
+            except AsyncReactionHandler as exc:
+                return _park_pending_reaction(context, exc)
+            except Exception as exc:
+                raise tool_error(f'Action failed during commit: {exc}')
+            context.emit_refresh()
+            return {'entity_uid': entity_uid, 'action_type': action_type, 'committed': True}
+
         from natural20.utils.action_builder import autobuild
 
         def _build_action():
@@ -330,12 +355,37 @@ def register(registry: ToolRegistry) -> None:
         clean: List[List[int]] = [[int(p[0]), int(p[1])] for p in path]
 
         from natural20.actions.move_action import MoveAction
-        action = MoveAction(context.game_session, ent, 'move')
+        mover = ent
+        if ent.properties.get('mount_uid'):
+            if not ent.properties.get('mount_controlled'):
+                raise tool_error('An independent mount moves on its own')
+            if battle and ent in battle.entities and battle.current_turn() is not ent:
+                raise tool_error('The mount can move only on its rider\'s turn')
+            mover = battle_map.entity_by_uid(ent.properties['mount_uid'])
+            if mover is None:
+                raise tool_error('Mount not found')
+        action = MoveAction(context.game_session, mover, 'move')
         action.move_path = clean
         if altitude_ft is not None:
             action.target_altitude_ft = float(altitude_ft)
+        # Reaction step window (Mantle of Inspiration,
+        # natural20/utils/reaction_steps.py): an out-of-turn move by a
+        # windowed combatant is paid with its reaction and provokes no
+        # opportunity attacks (mirrors the web /action route).
+        if battle is not None and ent in getattr(battle, 'entities', {}):
+            from natural20.utils import reaction_steps
+            if reaction_steps.step_window(ent, battle) \
+                    and battle.current_turn() is not ent:
+                if not ent.has_reaction(battle):
+                    reaction_steps.clear_step_window(battle, ent, notify=True)
+                else:
+                    action.reaction_move = True
+                    action.ignore_opportunity_attacks = True
+                    action.as_reaction = True
         try:
             context.current_game.commit_and_update('dm', action, [ent])
+        except AsyncReactionHandler as exc:
+            return _park_pending_reaction(context, exc)
         except Exception as exc:
             raise tool_error(f'Move failed: {exc}')
         context.emit_refresh()

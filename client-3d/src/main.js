@@ -754,7 +754,7 @@ async function main() {
     }
   }
 
-  function openChoicePanel(entityUid, action, opts, stepData) {
+  function openChoicePanel(entityUid, action, opts, stepData, onChoice = null) {
     closeChoicePanel();
     const p0 = (Array.isArray(stepData.param) && stepData.param[0]) || {};
     const choices = Array.isArray(p0.choices) ? p0.choices : [];
@@ -786,7 +786,13 @@ async function main() {
       btn.addEventListener('click', async (ev) => {
         ev.preventDefault();
         closeChoicePanel();
-        await submitAction({ uid: entityUid }, action, opts, { choice: btn.getAttribute('data-choice') });
+        const choice = btn.getAttribute('data-choice');
+        if (onChoice) {
+          await onChoice(choice);
+          return;
+        }
+        const entity = (state?.entities || []).find((entry) => entry.uid === entityUid) || { uid: entityUid };
+        await submitAction(entity, action, { ...opts, choice }, { choice });
       });
     });
   }
@@ -1099,12 +1105,24 @@ async function main() {
     }
     if (mode.kind && mode.kind.startsWith('select_')) {
       event.preventDefault();
-      const extra = { target: [grid.x, grid.y] };
+      const extra = { target: { x: grid.x, y: grid.y } };
       const tMode = targetingModeForStep(mode.kind);
       if (tMode) extra.mode = tMode;
-      const occupant = entityAt(state, grid.x, grid.y);
-      if (occupant && mode.kind === 'select_target') {
-        extra.target = occupant.uid;
+      const occupants = occupantsAt(state, grid.x, grid.y);
+      if (mode.kind === 'select_target' && occupants.length > 1) {
+        const actor = (state?.entities || []).find((entry) => entry.uid === mode.entityUid)
+          || { uid: mode.entityUid };
+        const action = mode.action;
+        const opts = mode.opts;
+        resetMode();
+        openChoicePanel(actor.uid, action, opts, {
+          label: 'Select target',
+          param: [{ choices: occupants.map((entry) => [entry.name || entry.uid, entry.uid]) }],
+        }, (target) => submitAction(actor, action, opts, { target }));
+        return;
+      }
+      if (occupants.length && mode.kind === 'select_target') {
+        extra.target = occupants[0].uid;
       }
       const pending = {
         uid: mode.entityUid,

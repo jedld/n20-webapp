@@ -457,6 +457,10 @@ button.vtt-menu-item:focus {
   pointer-events: auto;
 }
 
+.tile .entity .mounted-rider {
+  z-index: 5;
+}
+
 /* removed: DM hover delete button for entities on map (moved to action bar) */
 
 .image-container {

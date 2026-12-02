@@ -4,6 +4,8 @@ import {
   isFlyingPose,
   isPronePose,
   tokenBaseY,
+  tokenCenterOffset,
+  mountedNameplateOffset,
   tokenBillboardHeight,
 } from './tokens.js';
 
@@ -37,5 +39,15 @@ describe('token poses', () => {
       .toBe(FLY_HEIGHT);
     // Walkers never float, even with a stale altitude.
     expect(tokenBaseY({ altitude_ft: 30 }, { cellSize: 1, feetPerGrid: 5 })).toBe(0);
+  });
+
+  it('centers riders above their mounts, including flying mounts', () => {
+    const rider = { mount_uid: 'horse', mount_size: 2 };
+    expect(tokenCenterOffset(rider)).toBe(0.5);
+    expect(tokenBaseY(rider, { cellSize: 1, stairY: 0.2 })).toBeCloseTo(1.5);
+    expect(tokenBaseY({ ...rider, mount_flying: true, mount_altitude_ft: 10 },
+      { cellSize: 1, feetPerGrid: 5 })).toBeCloseTo(3.3);
+    expect(mountedNameplateOffset(rider)).toBe(72);
+    expect(mountedNameplateOffset({}, true)).toBe(-72);
   });
 });

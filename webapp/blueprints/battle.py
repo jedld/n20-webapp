@@ -717,7 +717,11 @@ def _entity_target_preview(entity, target_entity, action_info, opts, battle_map,
             return {'valid_target': False, **validation_response_payload(preview_action)}
 
     if battle is not None:
-        valid_targets = battle.valid_targets_for(entity, preview_action)
+        from natural20.actions.mount_action import MountAction
+        if isinstance(preview_action, MountAction):
+            valid_targets = battle.valid_targets_for(entity, preview_action, range=params[0].get('range', 5))
+        else:
+            valid_targets = battle.valid_targets_for(entity, preview_action)
         if target_entity not in valid_targets:
             try:
                 holder = action_class(get_game_session(), entity, resolved_action_type, opts)
@@ -1287,6 +1291,10 @@ def action():
         if entity is None:
             return jsonify({'status': 'error', 'message': 'Entity not found'}), 404
 
+        if action_type in ('MountAction', 'DismountAction', 'MountCommandAction'):
+            if not (controller_of(entity.entity_uid, session['username']) or 'dm' in user_role()):
+                return jsonify(status='error', message='Not your character.'), 403
+
         battle_map = get_current_game().get_map_for_entity(entity)
         if battle_map is None:
             return jsonify({'status': 'error', 'message': 'Entity is not currently on a map'}), 409
@@ -1331,6 +1339,15 @@ def action():
                     from natural20.map_stack_targeting import entity_at_stack_position
                     resolved_entity, _target_map, _tx, _ty = entity_at_stack_position(stack, battle_map, tx, ty)
                     if resolved_entity is not None:
+                        if getattr(resolved_entity, 'properties', {}).get('rider_uid'):
+                            candidates = [candidate for candidate in _target_map.entities_at(_tx, _ty)
+                                          if isinstance(candidate, Entity) and (
+                                              candidate is entity or _target_map.can_see(entity, candidate))]
+                            if len(candidates) > 1:
+                                return jsonify(status='multiple_targets',
+                                               message='Select a target',
+                                               entities=[[candidate.label(), candidate.entity_uid]
+                                                         for candidate in candidates])
                         target = resolved_entity
                     else:
                         targets = battle_map.entities_at(tx, ty)
@@ -1370,6 +1387,17 @@ def action():
 
         if action_type == 'MoveAction':
             _t_build = time.perf_counter()
+            if entity.properties.get('mount_uid'):
+                if not (controller_of(entity.entity_uid, session['username']) or 'dm' in user_role()):
+                    return jsonify(status='error', message='Not your character.'), 403
+                if not entity.properties.get('mount_controlled'):
+                    return jsonify(status='error', message='An independent mount moves on its own.'), 409
+                if battle and entity in battle.entities and battle.current_turn() is not entity:
+                    return jsonify(status='error', message='The mount can move only on its rider\'s turn.'), 409
+                mount_entity = battle_map.entity_by_uid(entity.properties['mount_uid'])
+                if mount_entity is None:
+                    return jsonify(status='error', message='Mount not found.'), 409
+                entity = mount_entity
             path = action_request.get('path', None)
             manual_jump = action_request.get('manual_jump') or []
             action = MoveAction(get_game_session(), entity, 'move')
@@ -1380,6 +1408,24 @@ def action():
                     action.target_altitude_ft = float(hover_alt)
                 except (TypeError, ValueError):
                     pass
+            # Reaction step window (Mantle of Inspiration and friends, see
+            # natural20/utils/reaction_steps.py): when this combatant has an
+            # open window and is moving outside of its own turn, the move is
+            # paid with its reaction — fresh full-speed budget, no
+            # opportunity attacks provoked. The VTT's "Step" prompt uses the
+            # same MoveAction flow, so no separate action type is needed.
+            if battle and entity in getattr(battle, 'entities', {}):
+                from natural20.utils import reaction_steps
+                if reaction_steps.step_window(entity, battle) \
+                        and battle.current_turn() is not entity:
+                    if not entity.has_reaction(battle):
+                        # The reaction was spent elsewhere while the window
+                        # was open; close it and move normally.
+                        reaction_steps.clear_step_window(battle, entity, notify=True)
+                    else:
+                        action.reaction_move = True
+                        action.ignore_opportunity_attacks = True
+                        action.as_reaction = True
             _ctx['phase_build_ms'] += (time.perf_counter() - _t_build) * 1000.0
             if path:
                 move_path = sorted([(int(index), [int(coord[0]), int(coord[1])]) for index, coord in enumerate(path)])
@@ -1958,7 +2004,11 @@ def action():
                 action.effect_id = opts['effect_id']
 
             _t_validate = time.perf_counter()
-            action.validate(battle_map, target=target)
+            from natural20.actions.mount_action import MountAction, DismountAction, MountCommandAction
+            if isinstance(action, (MountAction, DismountAction, MountCommandAction)):
+                action.validate(battle_map, target=target, battle=battle)
+            else:
+                action.validate(battle_map, target=target)
             _ctx['phase_validate_ms'] += (time.perf_counter() - _t_validate) * 1000.0
            
             if action.validation_failed():

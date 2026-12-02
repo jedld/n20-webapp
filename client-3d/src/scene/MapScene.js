@@ -28,7 +28,7 @@ import {
   ambientLightIntensities,
   distanceFogRange,
 } from '../geometry.js';
-import { tokenAssetUrl, isFlyingPose, isPronePose, tokenBaseY, FLY_BOB } from './tokens.js';
+import { tokenAssetUrl, isFlyingPose, isPronePose, tokenBaseY, tokenCenterOffset, mountedNameplateOffset, FLY_BOB } from './tokens.js';
 import { nameplateView, parseDmRole } from './nameplates.js';
 import { AOE_COLOR, SELECT_COLOR } from './overlays.js';
 import { buildAttackArrow, buildFlowArrow, flatRingGeometry } from './flowArrow.js';
@@ -700,7 +700,8 @@ export class MapScene {
       cellSize: this.cellSize,
       feetPerGrid: this.state?.map?.feet_per_grid,
     });
-    group.position.set(c.x + (size - 1) * 0.5, baseY, c.z + (size - 1) * 0.5);
+    const centerOffset = tokenCenterOffset(entity);
+    group.position.set(c.x + centerOffset, baseY, c.z + centerOffset);
     group.userData.entity = entity;
     group.userData.flying = flying;
     group.userData.baseY = baseY;
@@ -1178,6 +1179,13 @@ export class MapScene {
   }
 
   playMove(uid, path, durationPerStep = 0.18) {
+    const followers = [...this.tokenMeshes.entries()]
+      .filter(([, mesh]) => mesh.userData.entity?.mount_uid === uid)
+      .map(([riderUid]) => this._playMoveToken(riderUid, path, durationPerStep));
+    return Promise.all([this._playMoveToken(uid, path, durationPerStep), ...followers]);
+  }
+
+  _playMoveToken(uid, path, durationPerStep = 0.18) {
     const mesh = this.tokenMeshes.get(uid);
     if (!mesh || !path || path.length < 2) return Promise.resolve();
     const steps = path.slice(1);
@@ -1199,7 +1207,8 @@ export class MapScene {
         mesh.userData.stairY = stairY;
         mesh.userData.baseY = baseY;
         const from = mesh.position.clone();
-        const to = new THREE.Vector3(c.x, baseY, c.z);
+        const centerOffset = tokenCenterOffset(entity);
+        const to = new THREE.Vector3(c.x + centerOffset, baseY, c.z + centerOffset);
         // face the direction of travel (figures only; billboards face the camera)
         const faceYaw = yawToDirection(to.x - from.x, to.z - from.z);
         let yaw = null;
@@ -1313,6 +1322,8 @@ export class MapScene {
     const w = this.canvas.clientWidth || window.innerWidth;
     const h = this.canvas.clientHeight || window.innerHeight;
     const v = new THREE.Vector3();
+    const mountedUids = new Set([...this.tokenMeshes.values()]
+      .map((mesh) => mesh.userData.entity?.mount_uid).filter(Boolean));
     for (const [uid, mesh] of this.tokenMeshes) {
       const el = this.nameplates.get(uid);
       if (!el) continue;
@@ -1324,7 +1335,8 @@ export class MapScene {
         ? figureHeight + 0.3
         : 1.05;
       v.project(this.camera);
-      const x = (v.x * 0.5 + 0.5) * w;
+      const offset = mountedNameplateOffset(mesh.userData.entity, mountedUids.has(uid));
+      const x = (v.x * 0.5 + 0.5) * w + offset;
       const y = (-v.y * 0.5 + 0.5) * h;
       const behind = v.z > 1;
       el.style.display = behind ? 'none' : 'block';

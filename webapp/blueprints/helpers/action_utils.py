@@ -11,6 +11,7 @@ from natural20.actions.dash import DashAction, DashBonusAction
 from natural20.actions.prone_action import ProneAction
 from natural20.actions.spell_action import SpellAction
 from natural20.actions.stand_action import StandAction
+from natural20.actions.mount_action import MountAction, DismountAction, MountCommandAction
 from natural20.actions.attack_action import TwoWeaponAttackAction, LinkedAttackAction
 from natural20.actions.action_surge_action import ActionSurgeAction
 from natural20.actions.drop_concentration_action import DropConcentrationAction
@@ -58,6 +59,9 @@ _ACTION_TYPE_MAP = {
     'ProneAction': ProneAction,
     'SpellAction': SpellAction,
     'StandAction': StandAction,
+    'MountAction': MountAction,
+    'DismountAction': DismountAction,
+    'MountCommandAction': MountCommandAction,
     'TwoWeaponAttackAction': TwoWeaponAttackAction,
     'ActionSurgeAction': ActionSurgeAction,
     'DropConcentrationAction': DropConcentrationAction,

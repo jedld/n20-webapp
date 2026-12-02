@@ -3,6 +3,7 @@
 export function targetingModeForStep(stepType) {
   if (stepType === 'select_cone') return 'cone';
   if (stepType === 'select_cube') return 'cube';
+  if (stepType === 'select_empty_space') return 'point_target';
   return null;
 }
 

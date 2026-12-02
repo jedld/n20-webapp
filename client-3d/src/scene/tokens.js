@@ -32,10 +32,24 @@ export function isFlyingPose(entity = {}) {
 export function tokenBaseY(entity = {}, { stairY = 0, cellSize, feetPerGrid = 5 } = {}) {
   const lift = Number(stairY);
   const surface = Number.isFinite(lift) ? lift : 0;
+  if (entity.mount_uid) {
+    const mountY = tokenBaseY({ flying: entity.mount_flying, altitude_ft: entity.mount_altitude_ft },
+      { stairY: surface, cellSize, feetPerGrid });
+    return mountY + 0.65 * Math.max(1, Number(entity.mount_size) || 1) * (Number(cellSize) || 1);
+  }
   if (!isFlyingPose(entity)) return surface;
   const altFt = Number(entity.altitude_ft) || 0;
   const altY = altFt > 0 ? feetToWorld(altFt, feetPerGrid, cellSize) : 0;
   return Math.max(FLY_HEIGHT, altY) + surface;
+}
+
+export function tokenCenterOffset(entity = {}) {
+  return (Math.max(1, Number(entity.mount_size || entity.size) || 1) - 1) * 0.5;
+}
+
+export function mountedNameplateOffset(entity = {}, carriesRider = false) {
+  if (entity.mount_uid) return 72;
+  return carriesRider ? -72 : 0;
 }
 
 export function tokenBillboardHeight(entity = {}, size = 1) {

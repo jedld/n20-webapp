@@ -7,6 +7,7 @@ describe('targeting helpers', () => {
     expect(isAttackTargeting('select_target')).toBe(true);
     expect(isAttackTargeting('select_cone')).toBe(false);
     expect(targetingModeForStep('select_cone')).toBe('cone');
+    expect(targetingModeForStep('select_empty_space')).toBe('point_target');
   });
 
   it('reports range in feet for attack lines', () => {
