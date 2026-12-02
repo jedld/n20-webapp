@@ -47,7 +47,7 @@
     "edit_mode.min.js": "b090b7d8bc",
     "edit_properties.min.js": "9567e2667f",
     "effects.min.js": "6b152b276a",
-    "engine.min.js": "47601daa22",
+    "engine.min.js": "d50f86c17c",
     "grapple_links.min.js": "8c0dfdfd0a",
     "inert-polyfill.min.js": "fcce9c44c6",
     "map_annotations_edit.min.js": "a395fef84a",
@@ -77,8 +77,8 @@
     "minimap.min.css": "d01b91afcd",
     "notebook.min.css": "e5ebb9b378",
     "sheet.min.css": "e203710971",
-    "styles.min.css": "8a04a23800"
+    "styles.min.css": "c941da91fc"
   },
-  "generatedAt": "2026-12-01T12:17:10.634Z",
-  "buildVersion": "e8945fe85375"
+  "generatedAt": "2026-12-02T04:44:10.346Z",
+  "buildVersion": "49388e18cea1"
 }

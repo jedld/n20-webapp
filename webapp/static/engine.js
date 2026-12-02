@@ -2171,7 +2171,63 @@ function activateCenterActionEntry($entry) {
     x: $entry.data('coordsX'),
     y: $entry.data('coordsY'),
   };
+  syncCenterActionEntityTabs($entry.attr('data-entity-uid'));
   applyActionBarHotkeyBadges();
+}
+
+// Keep the multi-occupant entity tab strip in sync with the active entry.
+function syncCenterActionEntityTabs(activeUid) {
+  $('#centerActionBar .center-action-entity-tab').each(function () {
+    const active = `${$(this).attr('data-entity-uid')}` === `${activeUid}`;
+    $(this).removeClass('is-active');
+    $(this).attr('aria-selected', 'false');
+    if (active) {
+      $(this).addClass('is-active');
+      $(this).attr('aria-selected', 'true');
+    }
+  });
+}
+
+// One tab per entity when several share a tile, instead of side-by-side
+// action panels. Returns '' for fewer than two occupants.
+function buildCenterActionEntityTabs(entries) {
+  if (!entries || entries.length < 2) {
+    return '';
+  }
+  const esc = (value) => `${value === undefined || value === null ? '' : value}`
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  const buttons = entries.map((entry, index) => {
+    const label = entry.label || entry.id;
+    const typeLabel = entry.type === 'object' ? 'Object' : 'Creature';
+    const thumb = entry.thumb
+      ? `<img class="center-action-entity-tab-thumb" src="${esc(entry.thumb)}" alt="" aria-hidden="true">`
+      : '';
+    return `<button type="button" class="center-action-entity-tab${index === 0 ? ' is-active' : ''}"` +
+      ` role="tab" aria-selected="${index === 0 ? 'true' : 'false'}"` +
+      ` data-entity-uid="${esc(entry.id)}" title="${esc(label)} (${typeLabel})">` +
+      `${thumb}<span class="center-action-entity-tab-label">${esc(label)}</span></button>`;
+  }).join('');
+  return `<div class="center-action-entity-tabs" role="tablist" aria-label="Entities on this tile">${buttons}</div>`;
+}
+
+// Alt+Left / Alt+Right cycles the entity tabs while the bar is open.
+function cycleCenterActionEntityTab(step) {
+  const $entries = $('#centerActionBar .center-action-entry');
+  if ($entries.length < 2) {
+    return false;
+  }
+  let current = -1;
+  $entries.each(function (i) {
+    if (current < 0 && $(this).hasClass('is-active')) {
+      current = i;
+    }
+  });
+  const next = (((current < 0 ? 0 : current) + step) % $entries.length + $entries.length) % $entries.length;
+  activateCenterActionEntry($entries.eq(next));
+  return true;
 }
 
 function applyActionBarHotkeyBadges() {
@@ -2283,7 +2339,6 @@ function actionHtmlHasActionableContent(html) {
 
 function renderCenteredActionBarSections(sections, coordsx, coordsy) {
   const $content = $('#centerActionBarContent');
-  const $stack = $('<div class="popover-actions-stack"></div>');
 
   // Drop sections that have no actionable content. This prevents empty
   // panels for environment objects like ground / wall tiles that have no
@@ -2294,6 +2349,11 @@ function renderCenteredActionBarSections(sections, coordsx, coordsy) {
     closeCenterActionBar();
     return;
   }
+
+  // Several entities on one tile: show one entity's actions at a time behind
+  // a tab strip instead of stacking full action grids side-by-side.
+  const multi = renderable.length > 1;
+  const $stack = $(`<div class="popover-actions-stack${multi ? ' is-tabbed' : ''}"></div>`);
 
   renderable.forEach(({ entry, html }) => {
     const typeLabel = entry.type === 'object' ? 'Object' : 'Creature';
@@ -2314,9 +2374,15 @@ function renderCenteredActionBarSections(sections, coordsx, coordsy) {
     $stack.append($entry);
   });
 
-  $content.empty().append($stack);
+  $content.empty();
+  if (multi) {
+    $content.append(buildCenterActionEntityTabs(renderable.map(({ entry }) => entry)));
+  }
+  $content.append($stack);
   $('#centerActionBarTitle').text('Actions');
-  $('#centerActionBarSubtitle').text('Select an entity section, then use its action bar or hotkeys.');
+  $('#centerActionBarSubtitle').text(multi
+    ? 'Switch entity tabs to see each occupant\'s actions.'
+    : 'Select an entity section, then use its action bar or hotkeys.');
   $('#centerActionBar').show();
   actionBarState.visible = true;
 
@@ -8663,13 +8729,28 @@ $(document).ready(() => {
         const occupantEntries = [];
         const seenOccupants = new Set();
 
-        const pushOccupant = (id, label, type) => {
+        const pushOccupant = (id, label, type, $node) => {
           if (!id || seenOccupants.has(id)) {
             return;
           }
           seenOccupants.add(id);
           const trimmedLabel = (label && `${label}`.trim()) || "";
-          occupantEntries.push({ id, label: trimmedLabel, type });
+          // Small token image for the entity tab strip: tile token first,
+          // then the portrait dock's profile image, when either exists.
+          let thumb = "";
+          if ($node && $node.length) {
+            const $img = $node.is('img') ? $node : $node.find('img').first();
+            if ($img.length) {
+              thumb = $img.attr('src') || "";
+            }
+          }
+          if (!thumb) {
+            const $dock = $('#floating-entity-portraits .floating-entity-portrait[data-id="' + id + '"] img.portrait-image').first();
+            if ($dock.length) {
+              thumb = $dock.attr('src') || "";
+            }
+          }
+          occupantEntries.push({ id, label: trimmedLabel, type, thumb });
         };
 
         if (primaryEntityId) {
@@ -8680,7 +8761,7 @@ $(document).ready(() => {
             $primaryEntity.data("label") ||
             $tile.find(".nameplate").first().text() ||
             primaryEntityId;
-          pushOccupant(primaryEntityId, primaryLabel, "creature");
+          pushOccupant(primaryEntityId, primaryLabel, "creature", $primaryEntity);
         }
 
         $tile.find(".entity[data-id]").each(function () {
@@ -8688,7 +8769,7 @@ $(document).ready(() => {
           const id = $entity.data("id");
           const label = $entity.data("label") ||
             $entity.find(".nameplate").first().text();
-          pushOccupant(id, label, "creature");
+          pushOccupant(id, label, "creature", $entity);
         });
 
         $tile.find(".object-container[data-id]").each(function () {
@@ -8698,7 +8779,7 @@ $(document).ready(() => {
             $object.data("label") ||
             $object.data("tooltip") ||
             `Object ${id}`;
-          pushOccupant(id, label, "object");
+          pushOccupant(id, label, "object", $object);
         });
 
         if (occupantEntries.length === 0) {
@@ -11847,6 +11928,19 @@ $(document).ready(() => {
     activateCenterActionEntry($(this));
   });
 
+  // Entity tabs for multi-occupant tiles: show that entity's action grid.
+  $(document).on('click', '#centerActionBar .center-action-entity-tab', function (e) {
+    e.preventDefault();
+    e.stopPropagation();
+    const uid = `${$(this).attr('data-entity-uid')}`;
+    const $entry = $('#centerActionBar .center-action-entry').filter(function () {
+      return `${$(this).attr('data-entity-uid')}` === uid;
+    }).first();
+    if ($entry.length) {
+      activateCenterActionEntry($entry);
+    }
+  });
+
   $(".actions-container").on("click", ".knockout-toggle", function (e) {
     e.preventDefault();
     e.stopPropagation();
@@ -11999,6 +12093,17 @@ $(document).ready(() => {
             clearPendingActionHotkey();
             return;
           }
+        }
+
+        // Alt+Left / Alt+Right switches entity tabs on multi-occupant tiles.
+        if (
+          !isTypingIntoField(e.target) &&
+          e.altKey &&
+          (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+          cycleCenterActionEntityTab(e.key === 'ArrowRight' ? 1 : -1)
+        ) {
+          e.preventDefault();
+          return;
         }
 
         // Handle movement keys (skip while typing in chat/command inputs)

@@ -1845,3 +1845,109 @@ describe('End Turn blocked feedback', () => {
     }
   });
 });
+
+describe('multi-occupant action bar entity tabs', () => {
+  const Tabs = new vm.Script(`({
+    buildCenterActionEntityTabs,
+    renderCenteredActionBarSections,
+    activateCenterActionEntry,
+    cycleCenterActionEntityTab,
+    closeCenterActionBar
+  })`).runInContext(context);
+
+  test('buildCenterActionEntityTabs emits one tab per entity (2+), none for single', () => {
+    expect(Tabs.buildCenterActionEntityTabs([])).toBe('');
+    expect(Tabs.buildCenterActionEntityTabs([{ id: 'a', label: 'Solo', type: 'creature' }])).toBe('');
+
+    const html = Tabs.buildCenterActionEntityTabs([
+      { id: 'pc-1', label: 'Zavra', type: 'creature', thumb: '/static/assets/zavra.png' },
+      { id: 'obj-2', label: 'Chalk "Wall"', type: 'object' },
+    ]);
+    expect(html).toContain('center-action-entity-tabs');
+    expect(html).toContain('role="tablist"');
+    const tabCount = (html.match(/class="center-action-entity-tab[" ]/g) || []).length;
+    expect(tabCount).toBe(2);
+    expect(html).toContain('data-entity-uid="pc-1"');
+    expect(html).toContain('Zavra');
+    expect(html).toContain('Chalk &quot;Wall&quot;');
+    expect(html).toContain('is-active');
+    // Token thumbnail only for occupants that have an image.
+    expect(html).toContain('<img class="center-action-entity-tab-thumb" src="/static/assets/zavra.png"');
+    expect((html.match(/center-action-entity-tab-thumb/g) || []).length).toBe(1);
+  });
+
+  test('renderCenteredActionBarSections uses tabs and activates only the first entry', () => {
+    const $jq = require('jquery');
+    const orig$ = global.$;
+    global.$ = $jq;
+    try {
+      document.body.innerHTML = `
+        <div id="centerActionBar">
+          <div id="centerActionBarTitle"></div>
+          <div id="centerActionBarSubtitle"></div>
+          <div id="centerActionBarContent"></div>
+        </div>`;
+
+      const html = '<div class="action-bar-tabs-main"><button class="action-button">Attack</button></div>';
+      Tabs.renderCenteredActionBarSections([
+        { entry: { id: 'pc-1', label: 'Zavra', type: 'creature', thumb: '/static/assets/zavra.png' }, html },
+        { entry: { id: 'obj-2', label: 'Chest', type: 'object' }, html },
+      ], 3, 4);
+
+      const $content = $jq('#centerActionBarContent');
+      expect($content.find('.center-action-entity-tab').length).toBe(2);
+      expect($content.find('.center-action-entity-tab-thumb').length).toBe(1);
+      expect($content.find('.popover-actions-stack').hasClass('is-tabbed')).toBe(true);
+
+      const $entries = $content.find('.center-action-entry');
+      expect($entries.length).toBe(2);
+      expect($entries.first().hasClass('is-active')).toBe(true);
+      expect($entries.last().hasClass('is-active')).toBe(false);
+
+      // Switching entries syncs the tab strip.
+      Tabs.activateCenterActionEntry($entries.last());
+      expect($content.find('.center-action-entity-tab').last().hasClass('is-active')).toBe(true);
+      expect($content.find('.center-action-entity-tab').last().attr('aria-selected')).toBe('true');
+
+      // Alt+Right style cycling wraps back to the first entity.
+      expect(Tabs.cycleCenterActionEntityTab(1)).toBe(true);
+      expect($entries.first().hasClass('is-active')).toBe(true);
+
+      Tabs.closeCenterActionBar();
+    } finally {
+      global.$ = orig$;
+      document.body.innerHTML = '';
+    }
+  });
+
+  test('single-occupant tiles keep the plain action bar (no tabs)', () => {
+    const $jq = require('jquery');
+    const orig$ = global.$;
+    global.$ = $jq;
+    try {
+      document.body.innerHTML = `
+        <div id="centerActionBar">
+          <div id="centerActionBarTitle"></div>
+          <div id="centerActionBarSubtitle"></div>
+          <div id="centerActionBarContent"></div>
+        </div>`;
+
+      Tabs.renderCenteredActionBarSections([
+        {
+          entry: { id: 'pc-1', label: 'Zavra', type: 'creature' },
+          html: '<div class="action-bar-tabs-main"><button class="action-button">Attack</button></div>',
+        },
+      ], 3, 4);
+
+      const $content = $jq('#centerActionBarContent');
+      expect($content.find('.center-action-entity-tab').length).toBe(0);
+      expect($content.find('.popover-actions-stack').hasClass('is-tabbed')).toBe(false);
+      expect(Tabs.cycleCenterActionEntityTab(1)).toBe(false);
+
+      Tabs.closeCenterActionBar();
+    } finally {
+      global.$ = orig$;
+      document.body.innerHTML = '';
+    }
+  });
+});

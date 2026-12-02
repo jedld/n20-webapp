@@ -1134,6 +1134,74 @@ button.vtt-menu-item:focus {
   box-shadow: 0 0 0 1px rgba(233, 182, 89, 0.22);
 }
 
+/* Entity tab strip for multi-occupant tiles: one entity's actions at a
+   time instead of side-by-side panels (engine.js renderCenteredActionBarSections). */
+.center-action-entity-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 2px 8px;
+  padding-bottom: 2px;
+  border-bottom: 1px solid rgba(228, 201, 149, 0.18);
+}
+
+.center-action-entity-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid rgba(228, 201, 149, 0.22);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(244, 234, 217, 0.82);
+  border-radius: 999px;
+  padding: 2px 10px 2px 3px;
+  font-size: 11px;
+  line-height: 1.5;
+  max-width: 220px;
+  cursor: pointer;
+}
+
+.center-action-entity-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Small token / profile image so stacked entities are easy to tell apart. */
+.center-action-entity-tab-thumb {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  object-fit: cover;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(232, 211, 172, 0.35);
+}
+
+.center-action-entity-tab.is-active {
+  background: rgba(214, 165, 72, 0.24);
+  border-color: rgba(232, 211, 172, 0.45);
+  color: #fff5df;
+}
+
+.center-action-bar-content .popover-actions-stack.is-tabbed {
+  flex-direction: column;
+  flex-wrap: nowrap;
+}
+
+.center-action-bar-content .popover-actions-stack.is-tabbed .center-action-entry {
+  display: none;
+}
+
+.center-action-bar-content .popover-actions-stack.is-tabbed .center-action-entry.is-active {
+  display: block;
+  flex: 1 1 auto;
+}
+
+/* The active tab already names the entity, so drop the redundant header. */
+.center-action-bar-content .popover-actions-stack.is-tabbed .center-action-entry .popover-actions-header {
+  display: none;
+}
+
 .center-action-entry .popover-actions-header {
   margin-bottom: 4px;
   font-size: 12px;
