@@ -31,6 +31,7 @@ from webapp.blueprints.helpers.asset_utils import (
 )
 from webapp.blueprints.helpers.auth_utils import logged_in, roles_for_username, user_role
 from webapp.blueprints.helpers.action_utils import action_type_to_class, resolve_use_item_name
+from webapp.blueprints.helpers.action_utils import action_type_to_class as resolve_mcp_action_class
 from webapp.blueprints.helpers.campaign_config import load_campaign_config
 from webapp.blueprints.helpers.conversation_wiring import wire_conversation_service
 from webapp.blueprints.helpers.cors_config import (
@@ -364,7 +365,7 @@ _mcp_context = MCPContext(
     current_game_getter=lambda: current_game,
     socketio_getter=lambda: socketio,
     output_logger_getter=lambda: output_logger,
-    action_class_resolver=lambda action_type: action_type_to_class(action_type),
+    action_class_resolver=resolve_mcp_action_class,
 )
 from webapp.mcp import build_default_registry as _mcp_build_default_registry  # noqa: E402
 
