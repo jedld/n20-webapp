@@ -1105,12 +1105,96 @@ def handle_reaction():
         # Resumes mid-turn, or (end_turn_state) moves on to the next turn.
         get_current_game().schedule_after_reaction()
     except AsyncReactionHandler as e:
-        for _, entity, valid_actions in e.resolve():
+        # The replay raised another pending reaction: several prompts came
+        # due at once (two defenders' opportunity attacks on one move, a
+        # Counterspell queued behind an attack, ...). Only ONE prompt can
+        # wait in waiting_for_reaction, so keep the FIRST re-raised one;
+        # answering it replays the action again, which re-raises the rest.
+        next_entity = None
+        for _, ent, valid_actions in e.resolve():
+            next_entity = ent
             valid_actions_str = [[str(action.uid), str(action), action] for action in valid_actions]
-            get_current_game().waiting_for_reaction = [entity, e, e.resolve(), valid_actions_str]
-        get_socketio().emit('message', {'type': 'reaction', 'message': {'id': entity.entity_uid, 'reaction': e.reaction_type}})
+            get_current_game().waiting_for_reaction = [ent, e, e.resolve(), valid_actions_str]
+            break
+        if next_entity is not None:
+            get_socketio().emit('message', {'type': 'reaction',
+                                            'message': {'id': next_entity.entity_uid,
+                                                        'reaction': e.reaction_type}})
+        else:
+            # The re-run resolved without opening a new window: tell every
+            # client to drop the (now stale) prompt instead of leaving it
+            # on screen with nothing left to answer.
+            get_socketio().emit('message', {'type': 'dismiss_reaction', 'message': {}})
 
     return jsonify(status='ok')
+
+# ---------------------------------------------------------------------------
+# Reaction step windows (Mantle of Inspiration, natural20/utils/reaction_steps)
+# ---------------------------------------------------------------------------
+
+def _step_window_entities_for_user(battle, username):
+    """Combatants with an open reaction step window that ``username`` controls."""
+    from natural20.utils import reaction_steps
+    results = []
+    for entity in list(battle.entities.keys()):
+        window = reaction_steps.step_window(entity, battle)
+        if window is None:
+            continue
+        uid = getattr(entity, 'entity_uid', None)
+        if uid and (controller_of(uid, username) or 'dm' in user_role()):
+            results.append((entity, window))
+    return results
+
+
+@battle_bp.route('/reaction_step', methods=['GET'])
+def get_reaction_step():
+    """Render the step-window prompt for the requesting player's creatures."""
+    game = get_current_game()
+    battle = game.get_current_battle()
+    if battle is None:
+        return ''
+    pending_reaction = game.waiting_for_reaction
+    if (isinstance(pending_reaction, (list, tuple)) and len(pending_reaction) > 1
+            and getattr(pending_reaction[1], 'reaction_type', None) == 'reaction_step'):
+        # An async step offer is being answered through the standard
+        # reaction prompt (GET/POST /reaction): do not double-prompt.
+        return ''
+    username = session.get('username')
+    pending = _step_window_entities_for_user(battle, username)
+    if not pending:
+        return ''
+    entity, window = pending[0]
+    return render_template('reactions/reaction_step.html',
+                           username=username,
+                           step_entity=entity,
+                           step_window=window,
+                           battle=battle)
+
+
+@battle_bp.route('/reaction_step/skip', methods=['POST'])
+def skip_reaction_step():
+    """Decline an open reaction step window (closes it)."""
+    game = get_current_game()
+    battle = game.get_current_battle()
+    username = session.get('username')
+    payload = request.get_json(silent=True) or request.form
+    entity_uid = (payload or {}).get('entity_uid')
+    if not entity_uid:
+        return jsonify(status='error', message='Missing entity_uid'), 400
+    entity = get_current_game().get_entity_by_uid(entity_uid)
+    if entity is None:
+        return jsonify(status='error', message='Entity not found'), 404
+    if not battle or battle.entity_state_for(entity) is None:
+        return jsonify(status='error', message='Not in battle'), 409
+    if not (controller_of(entity_uid, username) or 'dm' in user_role()):
+        return jsonify(status='error', message='Not your character.'), 403
+    from natural20.utils import reaction_steps
+    window = reaction_steps.step_window(entity, battle)
+    if window is None:
+        return jsonify(status='error', message='No step window open.'), 409
+    reaction_steps.clear_step_window(battle, entity, notify=True)
+    return jsonify(status='ok')
+
 
 @battle_bp.route('/manual_roll', methods=['POST'])
 def manual_roll():

@@ -1983,7 +1983,13 @@ class GameManagement:
 
     def _await_reaction(self, e):
         """Hand a pending async reaction (Shield, opportunity attack, ...) to
-        the player; play resumes from ``resume_after_reaction``."""
+        the player; play resumes from ``resume_after_reaction``.
+
+        Only one prompt waits at a time: keep the FIRST offer. When it is
+        answered, the action replay re-raises the remaining simultaneous
+        reactions one at a time (POST /reaction chains them, each answer
+        emitting the next 'reaction' message).
+        """
         entity = None
         for _, ent, valid_actions in e.resolve():
             entity = ent

@@ -3685,35 +3685,32 @@ class EventQueue {
           break;
         }
         case "reaction":
-          Utils.ajaxGet("/reaction", {}, (dataHtml) => {
-            // An empty body means the reaction was already resolved or is
-            // stale (server guard): make sure no empty modal lingers instead
-            // of leaving combat looking frozen with an unusable overlay.
-            if (!dataHtml || !String(dataHtml).trim()) {
-              $("#reaction-modal").modal("hide");
-              return;
-            }
-            $("#reaction-modal .reaction-content").html(dataHtml);
-            $("#reaction-modal").modal("show");
-            resolve();
-          });
+          // A prompt is pending (the first one, or the next in the queue
+          // after an answer). The queue re-fetches the server's pending
+          // prompt and swaps the modal content; the modal stays open
+          // while prompts keep coming and closes cleanly when they stop.
+          ReactionQueue.refresh();
+          resolve();
           break;
         case "dismiss_reaction":
-          $("#reaction-modal").modal("hide");
+          // Resolved elsewhere (another player, the DM, or an AI answered
+          // it): drop the prompt unless the next queued one is already
+          // waiting on this client's creatures.
+          ReactionQueue.refresh();
           resolve();
           break;
         case "reaction_step_window": {
           // Mantle of Inspiration and friends: a combatant may step as a
           // reaction. Normally the prompt arrives through the standard
           // "reaction" flow (the game loop waits for the controller). The
-          // deferred passive prompt (GET /reaction_step) is a fallback for
+          // passive window prompt (GET /reaction_step) is a fallback for
           // windows nobody was able to ask about; the server stays silent
           // while an async offer is pending.
           const msg = (data && data.message) || {};
           if (msg.name) {
             showMapToast(`${msg.name} can take a reaction step.`, null, msg.id, 6000);
           }
-          setTimeout(showReactionStepPrompt, 600);
+          ReactionQueue.refresh();
           resolve();
           break;
         }
@@ -3721,7 +3718,9 @@ class EventQueue {
           const info = data.message || {};
           if ($("#reaction-modal .reaction-step-prompt").length &&
               $("#reaction-modal .reaction-step-prompt").attr("data-uid") === info.id) {
-            $("#reaction-modal").modal("hide");
+            // That window closed, but another window or a queued async
+            // prompt may still be pending: let the queue decide.
+            ReactionQueue.refresh();
           }
           resolve();
           break;
@@ -5236,12 +5235,10 @@ function reportEndTurnBlocked(body, jqXHR) {
     Utils.showToast(message);
   }
   if (jqXHR && jqXHR.status === 409) {
-    Utils.ajaxGet("/reaction", {}, (dataHtml) => {
-      if (dataHtml && String(dataHtml).trim()) {
-        $("#reaction-modal .reaction-content").html(dataHtml);
-        $("#reaction-modal").modal("show");
-      }
-    });
+    // Combat is waiting on a reaction prompt this client never saw (page
+    // reload, missed socket event): the queue re-opens it, and shows the
+    // next one first if several were answered into a chain.
+    ReactionQueue.refresh();
   }
 }
 
@@ -6904,25 +6901,141 @@ function executeKeyboardMovement(entity_uid, action, opts) {
   );
 }
 
-// --- Reaction step windows (Mantle of Inspiration and friends) -----------
+// --- Reaction prompt queue -------------------------------------------------
+// Multiple reactions can come due at the same time (two defenders'
+// opportunity attacks on one move, a Counterspell queued behind an attack,
+// a Mantle of Inspiration step window under a pending prompt). The engine
+// parks ONE prompt in game.waiting_for_reaction: answering one re-runs the
+// interrupted action, which re-raises the next pending reaction, and the
+// POST /reaction replay path emits a fresh 'reaction' socket message
+// (webapp/blueprints/battle.py). Simultaneous prompts therefore arrive as a
+// serial queue driven by the server.
+//
+// This client queue mirrors that serialization with the SERVER as the
+// single source of truth: every trigger (socket 'reaction' /
+// 'dismiss_reaction' / step-window events, an answer POST, a blocked End
+// Turn, page load) funnels through one serialized refresh() that
+//   1. fetches GET /reaction (the async prompt the game loop waits on),
+//   2. falls back to GET /reaction_step (a passive step window), then
+//   3. keeps the modal OPEN, swapping content in place while either still
+//      has a prompt, and closes the modal + sweeps its backdrop when
+//      neither does.
+//
+// The modal is never hide-then-shown between prompts: re-showing a
+// Bootstrap modal while its hide transition is still animating used to
+// leave an orphan .modal-backdrop over the map with no dialog — the
+// "answered one reaction, lightbox stays, next prompt needs a page
+// refresh" bug. refresh() calls coalesce (one fetch chain at a time, a
+// rerun flag for anything that arrives mid-chain), so racing socket
+// events and the answer POST can no longer double-drive the modal.
 
-/**
- * Fetch and display the server-rendered step-window prompt. Empty response
- * means this user controls no windowed creature (or it closed); if a prompt
- * is currently open for a now-closed window, hide it.
- */
-function showReactionStepPrompt() {
-  Utils.ajaxGet("/reaction_step", {}, (html) => {
-    if (!html || !String(html).trim()) {
-      if ($("#reaction-modal .reaction-step-prompt").length) {
-        $("#reaction-modal").modal("hide");
-      }
+function sweepReactionBackdrop() {
+  // Self-heal: with the prompt closed and no other modal open, clear any
+  // stale backdrop element and the body scroll lock left behind by an
+  // interrupted Bootstrap transition.
+  let otherOpen = false;
+  document.querySelectorAll(".modal.in").forEach((m) => {
+    if (m.id !== "reaction-modal") otherOpen = true;
+  });
+  if (otherOpen) return;
+  document.querySelectorAll(".modal-backdrop").forEach((b) => b.remove());
+  document.body.classList.remove("modal-open");
+}
+
+const ReactionQueue = {
+  _open: false,          // the prompt modal is currently shown
+  _running: false,       // a refresh fetch chain is in flight
+  _rerun: false,         // another trigger arrived during that chain
+  _hideInFlight: false,  // modal hide transition may still be running
+
+  refresh() {
+    if (this._running) {
+      this._rerun = true;
       return;
     }
-    $("#reaction-modal .reaction-content").html(html);
+    this._running = true;
+    this._pump();
+  },
+
+  // Close the prompt WITHOUT re-fetching (the move flow needs the map
+  // back; the answer POST refreshes the queue again afterwards).
+  close() {
+    this._closePrompt();
+  },
+
+  _pump() {
+    const self = this;
+    const done = () => {
+      self._running = false;
+      if (self._rerun) {
+        self._rerun = false;
+        self._pump();
+      }
+    };
+    const onError = () => {
+      // Network hiccup: leave the modal as it is and release the chain,
+      // so the next socket event or POST retries.
+      done();
+    };
+    Utils.ajaxGet("/reaction", {}, (html) => {
+      if (html && String(html).trim()) {
+        // Async prompt (game loop paused): swap it in; stay open.
+        $("#reaction-modal .reaction-content").html(html);
+        self._openPrompt();
+        done();
+        return;
+      }
+      Utils.ajaxGet("/reaction_step", {}, (stepHtml) => {
+        if (stepHtml && String(stepHtml).trim()) {
+          // Passive step window (Mantle of Inspiration and friends).
+          $("#reaction-modal .reaction-content").html(stepHtml);
+          self._openPrompt();
+        } else {
+          // Nothing pending anywhere: close the prompt for good.
+          self._closePrompt();
+        }
+        done();
+      }, () => {
+        // No step-window route on this server (or it hiccuped): the async
+        // /reaction fetch already came back empty, so nothing waits on
+        // this client — close instead of stranding an unanswerable modal.
+        // A later socket event re-opens the queue if a prompt arrives.
+        self._closePrompt();
+        done();
+      });
+    }, onError);
+  },
+
+  _openPrompt() {
+    if (this._open) {
+      return; // already visible: content was swapped in place
+    }
+    if (this._hideInFlight) {
+      // show() during a hide() transition is the stale-backdrop race:
+      // wait for the transition to finish before re-opening.
+      const self = this;
+      setTimeout(() => self._openPrompt(), 80);
+      return;
+    }
+    this._open = true;
     $("#reaction-modal").modal("show");
-  });
-}
+  },
+
+  _closePrompt() {
+    if (!this._open) {
+      sweepReactionBackdrop();
+      return;
+    }
+    this._open = false;
+    this._hideInFlight = true;
+    const self = this;
+    setTimeout(() => {
+      self._hideInFlight = false;
+      sweepReactionBackdrop();
+    }, 400);
+    $("#reaction-modal").modal("hide");
+  },
+};
 
 /**
  * Enter the standard map move flow for the windowed creature. Async offer
@@ -6938,11 +7051,14 @@ function beginReactionStepMove() {
   const uid = $prompt.attr("data-uid");
   if (!uid) return;
   const isAsync = $prompt.attr("data-async") === "1";
-  $("#reaction-modal").modal("hide");
+  // Park the prompt while the player draws the path on the map (the answer
+  // POST refreshes the queue afterwards; nothing is re-fetched while the
+  // move flow owns the map).
+  ReactionQueue.close();
   const $entityTile = getEntityTile(uid);
   if (!$entityTile.length) {
     // Token not rendered on this client's map yet; re-offer the prompt.
-    setTimeout(showReactionStepPrompt, 400);
+    setTimeout(() => ReactionQueue.refresh(), 400);
     return;
   }
   const coords = resolveStackPathCoords($entityTile);
@@ -6960,8 +7076,9 @@ function beginReactionStepMove() {
         { reaction: "step-move", path: JSON.stringify(path) },
         (data) => {
           // The server re-commits the granting action with this step and
-          // broadcasts dismiss_reaction (or the next creature's prompt).
-          $("#reaction-modal").modal("hide");
+          // broadcasts dismiss_reaction (or the next creature's prompt):
+          // the queue shows the next prompt or closes cleanly.
+          ReactionQueue.refresh();
           refreshTurn();
         },
       );
@@ -6972,8 +7089,9 @@ function beginReactionStepMove() {
         (data) => {
           noteMoveActionCompleted(uid, data);
           refreshTurn();
-          // Another creature's (or this one's remaining) window may still be open.
-          showReactionStepPrompt();
+          // Another creature's (or this one's remaining) window, or a
+          // queued async prompt, may still be pending.
+          ReactionQueue.refresh();
         },
         true,
       );
@@ -7882,16 +8000,15 @@ $(document).ready(() => {
     }
   }
 
-  if ($("body").data("waiting-for-reaction")) {
-    $("#reaction-modal").modal("show");
-  }
-
-  // Recover an open reaction step window (Mantle of Inspiration) after a
-  // page reload: the socket grant event fired before we were listening.
+  // Prompt queue recovery after a page load: an async prompt (the template
+  // renders it into the modal when combat is parked on one) or an open
+  // reaction step window whose grant event fired before we were listening.
+  // The queue checks GET /reaction then GET /reaction_step and shows
+  // whichever is pending, so chains of prompts survive the reload too.
   try {
-    showReactionStepPrompt();
-  } catch (stepPromptErr) {
-    console.warn('step window recovery skipped', stepPromptErr);
+    ReactionQueue.refresh();
+  } catch (promptRecoveryErr) {
+    console.warn('reaction prompt recovery skipped', promptRecoveryErr);
   }
 
   socket.on("connect", () => {
@@ -8033,12 +8150,16 @@ $(document).ready(() => {
     ajaxPost("/reaction", { reaction }, (data) => {
       console.log("Reaction submitted successfully:", data);
       done();
-      $("#reaction-modal").modal("hide");
+      // Queue-aware close: the modal stays open (content swapped to the
+      // next prompt) while more reactions are pending on this client's
+      // creatures, and closes with its backdrop when nothing is left.
+      ReactionQueue.refresh();
     }, false, (body) => {
       done();
       reportPostFailure(body);
-      // The window may already have been resolved elsewhere; drop the modal.
-      $("#reaction-modal").modal("hide");
+      // Server is the truth: if the window was resolved elsewhere the
+      // refresh closes the modal, if it is still pending it stays up.
+      ReactionQueue.refresh();
     });
   });
 
@@ -8064,15 +8185,15 @@ $(document).ready(() => {
       // game loop resumes and the granting action re-resolves.
       ajaxPost("/reaction", { reaction: "no-reaction" }, () => {
         done();
-        $("#reaction-modal").modal("hide");
+        ReactionQueue.refresh();
       }, false, (body) => { done(); reportPostFailure(body); });
       return;
     }
     ajaxPost("/reaction_step/skip", { entity_uid: uid }, () => {
       done();
-      $("#reaction-modal").modal("hide");
-      // A second window (another stepped creature) may still be pending.
-      showReactionStepPrompt();
+      // A second window (another stepped creature) or a queued async
+      // prompt may still be pending: let the queue decide.
+      ReactionQueue.refresh();
     }, false, (body) => { done(); reportPostFailure(body); });
   });
 

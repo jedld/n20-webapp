@@ -1951,3 +1951,197 @@ describe('multi-occupant action bar entity tabs', () => {
     }
   });
 });
+
+describe('reaction prompt queue (multiple simultaneous prompts)', () => {
+  const RQ = new vm.Script(`({ ReactionQueue })`).runInContext(context);
+  const queue = RQ.ReactionQueue;
+
+  function resetQueue() {
+    queue._open = false;
+    queue._running = false;
+    queue._rerun = false;
+    queue._hideInFlight = false;
+  }
+
+  function stubNetwork({ reactionHtml = '', stepHtml = '', async = false } = {}) {
+    const calls = { gets: [], htmlSet: null, modalCmds: [], pending: [] };
+    const orig$ = global.$;
+    const origUtils = global.Utils;
+    global.$ = (sel) => {
+      if (sel === '#reaction-modal .reaction-content') {
+        return { html: (v) => { calls.htmlSet = v; return this; } };
+      }
+      if (sel === '#reaction-modal') {
+        return { modal: (cmd) => { calls.modalCmds.push(cmd); return this; } };
+      }
+      return orig$(sel);
+    };
+    global.Utils = {
+      ajaxGet: (url, data, onSuccess, onError) => {
+        calls.gets.push(url);
+        if (async) {
+          calls.pending.push({ url, onSuccess });
+          return;
+        }
+        onSuccess(url === '/reaction' ? reactionHtml : stepHtml);
+      },
+    };
+    return {
+      calls,
+      restore: () => {
+        global.$ = orig$;
+        global.Utils = origUtils;
+      },
+    };
+  }
+
+  test('first pending async prompt opens the modal', () => {
+    resetQueue();
+    const stub = stubNetwork({ reactionHtml: '<div>Counterspell?</div>' });
+    try {
+      queue.refresh();
+      expect(stub.calls.htmlSet).toContain('Counterspell');
+      expect(stub.calls.gets).toEqual(['/reaction']);
+      expect(stub.calls.modalCmds).toEqual(['show']);
+    } finally {
+      stub.restore();
+    }
+  });
+
+  test('the next queued prompt swaps content in place: no hide, no second show (stale-backdrop fix)', () => {
+    resetQueue();
+    let stub = stubNetwork({ reactionHtml: '<div>Prompt A: guard one OA</div>' });
+    try {
+      queue.refresh();
+    } finally {
+      stub.restore();
+    }
+    stub = stubNetwork({ reactionHtml: '<div>Prompt B: guard two OA</div>' });
+    try {
+      queue.refresh();
+      expect(stub.calls.htmlSet).toContain('guard two');
+      // The modal was never hidden between prompts: exactly one 'show'.
+      expect(stub.calls.modalCmds).toEqual([]);
+      expect(queue._open).toBe(true);
+    } finally {
+      stub.restore();
+    }
+  });
+
+  test('falls through to the passive step window when no async prompt is pending', () => {
+    resetQueue();
+    const stub = stubNetwork({
+      reactionHtml: '',
+      stepHtml: '<div class="reaction-step-prompt" data-uid="pc-1">Step?</div>',
+    });
+    try {
+      queue.refresh();
+      expect(stub.calls.gets).toEqual(['/reaction', '/reaction_step']);
+      expect(stub.calls.htmlSet).toContain('reaction-step-prompt');
+      expect(stub.calls.modalCmds).toEqual(['show']);
+    } finally {
+      stub.restore();
+    }
+  });
+
+  test('a failed step-window fetch (no route / hiccup) still closes an unanswerable modal', () => {
+    resetQueue();
+    queue._open = true;
+    const orig$ = global.$;
+    const origUtils = global.Utils;
+    const calls = { modalCmds: [] };
+    global.$ = (sel) => {
+      if (sel === '#reaction-modal .reaction-content') return { html: () => {} };
+      if (sel === '#reaction-modal') return { modal: (cmd) => { calls.modalCmds.push(cmd); } };
+      return orig$(sel);
+    };
+    global.Utils = {
+      ajaxGet: (url, data, onSuccess, onError) => {
+        if (url === '/reaction') onSuccess('');
+        else if (onError) onError(); // 404: no /reaction_step route on this server
+      },
+    };
+    try {
+      queue.refresh();
+      expect(calls.modalCmds).toEqual(['hide']);
+      expect(queue._open).toBe(false);
+    } finally {
+      global.$ = orig$;
+      global.Utils = origUtils;
+    }
+  });
+
+  test('closes the modal and sweeps a stale backdrop when nothing is pending', async () => {
+    resetQueue();
+    queue._open = true; // modal is currently up
+    document.body.innerHTML = '<div class="modal-backdrop"></div>';
+    document.body.classList.add('modal-open');
+    const stub = stubNetwork({ reactionHtml: '', stepHtml: '' });
+    try {
+      queue.refresh();
+      expect(stub.calls.modalCmds).toEqual(['hide']);
+      // The backdrop sweep runs after the hide transition (400ms).
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      expect(document.querySelectorAll('.modal-backdrop').length).toBe(0);
+      expect(document.body.classList.contains('modal-open')).toBe(false);
+      expect(queue._open).toBe(false);
+    } finally {
+      stub.restore();
+      document.body.innerHTML = '';
+      document.body.classList.remove('modal-open');
+    }
+  });
+
+  test('concurrent triggers coalesce: one chain at a time, then a rerun lands the newest prompt', () => {
+    resetQueue();
+    const stub = stubNetwork({ async: true });
+    try {
+      queue.refresh();
+      queue.refresh();
+      queue.refresh();
+      // Three events, one in-flight chain.
+      expect(stub.calls.gets).toEqual(['/reaction']);
+      stub.calls.pending[0].onSuccess('<div>Prompt one</div>');
+      // The coalesced reruns started new chains synchronously.
+      expect(stub.calls.gets.length).toBeGreaterThanOrEqual(2);
+      stub.calls.pending[stub.calls.pending.length - 1].onSuccess('<div>Prompt two</div>');
+      expect(stub.calls.htmlSet).toContain('Prompt two');
+      expect(queue._running).toBe(false);
+    } finally {
+      stub.restore();
+    }
+  });
+
+  test('show is deferred while a hide transition is in flight (no show mid-hide)', async () => {
+    resetQueue();
+    queue._open = true;
+    const first = stubNetwork({ reactionHtml: '', stepHtml: '' });
+    try {
+      queue.refresh(); // closes
+      expect(queue._hideInFlight).toBe(true);
+    } finally {
+      first.restore();
+    }
+    resetQueueForDeferredShow();
+    const next = stubNetwork({ reactionHtml: '<div>Next prompt</div>' });
+    try {
+      queue.refresh();
+      // Not shown yet: the hide transition owns the modal for now.
+      expect(next.calls.modalCmds).toEqual([]);
+      // The hide transition guard lifts at ~400ms; the retry opens then.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(next.calls.modalCmds).toEqual(['show']);
+      expect(next.calls.htmlSet).toContain('Next prompt');
+    } finally {
+      next.restore();
+    }
+  });
+
+  function resetQueueForDeferredShow() {
+    // _hideInFlight must stay true across the deferral test; the other
+    // flags are cleared.
+    queue._open = false;
+    queue._running = false;
+    queue._rerun = false;
+  }
+});
