@@ -237,7 +237,10 @@ def start_battle_with_initiative():
                 controller = current_game.controller_registry.manual_controller_for_entity(entity)
 
             controller.register_handlers_on(entity)
-            battle.add(entity, param_item['group'], controller=controller)
+            # Group defaults to the entity's authored faction (map `player:`
+            # entries / PvP autofill), not a flat per-type constant.
+            group = (param_item.get('group') or getattr(entity, 'group', None) or 'a')
+            battle.add(entity, group, controller=controller)
 
         try:
             # Validate that at least one opposing entity group exists

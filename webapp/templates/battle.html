@@ -45,9 +45,13 @@
         </div>
         <div class="turn-order-col selector-col">
           {% set entity_group = battle.entities[entity].group %}
+          {% set group_options = campaign_group_options() %}
+          {% if entity_group and entity_group not in (group_options | map(attribute='value') | list) %}
+            {% set group_options = group_options + [{'value': entity_group, 'label': 'G' + entity_group | upper}] %}
+          {% endif %}
           <select class="group-select form-control compact-select" title="Group">
-            {% for group in ['a', 'b', 'c'] %}
-              <option value="{{ group }}" {% if entity_group == group %}selected{% endif %}>G{{ group.upper() }}</option>
+            {% for option in group_options %}
+              <option value="{{ option.value }}" {% if entity_group == option.value %}selected{% endif %}>G{{ option.value | upper }}</option>
             {% endfor %}
           </select>
         </div>

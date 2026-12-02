@@ -4498,12 +4498,16 @@ def add():
         # Return the rendered turn-order row so the existing client code
         # (which appends the response to #turn-order) keeps working.
         return render_template('add.html', entity=entity, is_pc=isinstance(entity, PlayerCharacter),
+                               entity_group=(getattr(entity, 'group', None) or 'a'),
                                default_controller=('manual' if isinstance(entity, PlayerCharacter)
                                                    else current_game.effective_npc_combat_controller()))
     else:
         is_pc = isinstance(entity, PlayerCharacter)
         default_controller = 'manual' if is_pc else current_game.effective_npc_combat_controller()
-        return render_template('add.html', entity=entity, is_pc=is_pc, default_controller=default_controller)
+        return render_template('add.html', entity=entity, is_pc=is_pc,
+                               entity_group=(getattr(entity, 'group', None)
+                                             or ('a' if is_pc else 'b')),
+                               default_controller=default_controller)
 
 
 @app.route('/remove_from_battle', methods=['POST'])

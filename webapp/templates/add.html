@@ -2,9 +2,13 @@
   <form class="form-inline">
     <img src="{{ url_for('static', filename='assets/' + entity.token_image()) }}" style="max-width: 75px;">
     <select class="group-select form-control" style="width: 100px;">
-      <option value="a" {% if is_pc %}selected{% endif %}>Group A</option>
-      <option value="b" {% if not is_pc %}selected{% endif %}>Group B</option>
-      <option value="c">Group C</option>
+      {% set group_options = campaign_group_options() %}
+      {% if entity_group and entity_group not in (group_options | map(attribute='value') | list) %}
+        {% set group_options = group_options + [{'value': entity_group, 'label': 'Group ' + entity_group | upper}] %}
+      {% endif %}
+      {% for option in group_options %}
+        <option value="{{ option.value }}" {% if entity_group == option.value %}selected{% endif %}>{{ option.label }}</option>
+      {% endfor %}
     </select>
     <select class="controller-select form-control" style="width: 100px;">
       <option value="manual" {% if default_controller == 'manual' %}selected{% endif %}>Manual</option>

@@ -1127,7 +1127,8 @@ def add():
         # rendered turn-order row so the caller doesn't break.
         already_in_battle = entity in battle.entities
 
-        default_group = 'a' if isinstance(entity, PlayerCharacter) else 'b'
+        default_group = (getattr(entity, 'group', None)
+                         or ('a' if isinstance(entity, PlayerCharacter) else 'b'))
 
         if not already_in_battle:
             controller = get_current_game().build_combat_controller_for_entity(entity)
@@ -1164,12 +1165,16 @@ def add():
         # Return the rendered turn-order row so the existing client code
         # (which appends the response to #turn-order) keeps working.
         return render_template('add.html', entity=entity, is_pc=isinstance(entity, PlayerCharacter),
+                               entity_group=default_group,
                                default_controller=('manual' if isinstance(entity, PlayerCharacter)
                                                    else get_current_game().effective_npc_combat_controller()))
     else:
         is_pc = isinstance(entity, PlayerCharacter)
         default_controller = 'manual' if is_pc else get_current_game().effective_npc_combat_controller()
-        return render_template('add.html', entity=entity, is_pc=is_pc, default_controller=default_controller)
+        return render_template('add.html', entity=entity, is_pc=is_pc,
+                               entity_group=(getattr(entity, 'group', None)
+                                             or ('a' if is_pc else 'b')),
+                               default_controller=default_controller)
 
 
 @dm_bp.route('/remove_from_battle', methods=['POST'])

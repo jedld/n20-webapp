@@ -10,6 +10,7 @@ from flask import session
 from .runtime_state import (
     get_current_game,
     get_controllers,
+    get_game_session,
     get_index_data,
     get_output_logger,
 )
@@ -45,6 +46,38 @@ def can_rest_for(entity_uid):
         return controller_of(entity_uid, session.get('username'))
     except Exception:
         return False
+
+
+def campaign_group_options(flavor_labels=False):
+    """Faction choices for the initiative / turn-order group dropdowns.
+
+    Campaigns declare their factions in ``game.yml`` under ``groups:``; PvP
+    campaigns often have more than the classic three, with arbitrary names.
+    The pre-battle panel and the in-battle dropdowns must offer exactly
+    those (and pre-select each entity's authored group, e.g. from a map's
+    ``player:`` entries), otherwise every PC registers under one group and
+    hostile targeting rejects opposing players as allies.
+
+    ``flavor_labels`` adds the classic -Allies/-Enemies/-Neutral suffixes
+    to the fallback groups (entity info card); campaign-authored groups get
+    plain ``Group X`` labels since their meaning is campaign-specific.
+
+    Returns ``[{'value', 'label'}, ...]``; falls back to a/b/c when the
+    campaign declares no groups.
+    """
+    try:
+        groups = get_game_session().groups() or {}
+    except Exception:
+        groups = {}
+    options = [{'value': str(name), 'label': 'Group ' + str(name).upper()}
+               for name in groups]
+    if not options:
+        suffixes = ({'a': ' - Allies of PCs', 'b': ' - Enemies of PCs',
+                     'c': ' - Neutral'} if flavor_labels else {})
+        options = [{'value': name,
+                    'label': 'Group ' + name.upper() + suffixes.get(name, '')}
+                   for name in ('a', 'b', 'c')]
+    return options
 
 
 def battle_active():
@@ -438,6 +471,7 @@ def register_template_globals(flask_app):
     flask_app.add_template_global(controller_of, name='controller_of')
     flask_app.add_template_global(can_rest_for, name='can_rest_for')
     flask_app.add_template_global(battle_active, name='battle_active')
+    flask_app.add_template_global(campaign_group_options, name='campaign_group_options')
     flask_app.add_template_global(within_talking_distance, name='within_talking_distance')
     flask_app.add_template_global(opacity_for, name='opacity_for')
     flask_app.add_template_global(transform_for, name='transform_for')

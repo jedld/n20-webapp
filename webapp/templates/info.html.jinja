@@ -563,9 +563,13 @@
                         <div class="form-group">
                             <label for="npc-group">Group/Faction:</label>
                             <select id="npc-group" class="form-control">
-                                <option value="a" {% if entity.group == 'a' %}selected{% endif %}>Group A - Allies of PCs</option>
-                                <option value="b" {% if entity.group == 'b' %}selected{% endif %}>Group B - Enemies of PCs</option>
-                                <option value="c" {% if entity.group == 'c' %}selected{% endif %}>Group C - Neutral</option>
+                                {% set group_options = campaign_group_options(flavor_labels=True) %}
+                                {% if entity.group and entity.group not in (group_options | map(attribute='value') | list) %}
+                                  {% set group_options = group_options + [{'value': entity.group, 'label': 'Group ' + entity.group | upper}] %}
+                                {% endif %}
+                                {% for option in group_options %}
+                                    <option value="{{ option.value }}" {% if entity.group == option.value %}selected{% endif %}>{{ option.label }}</option>
+                                {% endfor %}
                             </select>
                         </div>
                         
