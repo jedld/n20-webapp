@@ -1,0 +1,40 @@
+{# Ready trigger release prompt (SRD 5.2.1 pp. 186-187).
+   Rendered on GET /reaction while the game loop waits for the readier's
+   controller to release (or ignore) the held action. handler.trigger_event
+   (attached in Battle._dispatch_readied_actions) carries the trigger
+   context: description, the event that fired it and the prepared action
+   spec. A held move adds a destination picker whose drawn path rides
+   along with the answer POST (reaction=<action uid> + path JSON). #}
+{% set entity = waiting_for_reaction[0] %}
+{% set handler = waiting_for_reaction[1] %}
+{% set trigger = handler.trigger_event or {} %}
+<div class="ready-trigger-prompt" data-uid="{{ entity.entity_uid }}" data-async="1">
+  <img class="current-turn-img" src="/assets/{{ entity.token_image() }}" style="max-width: 75px;">
+  {% if controller_of(entity.entity_uid, username) %}
+  <h4>Ready: {{ trigger.description or entity.name }}</h4>
+  <p>
+    Trigger: <strong>{{ trigger.trigger_event }}</strong>
+    {%- if trigger.trigger_source %} &mdash; from {{ trigger.trigger_source.name }}{% endif %}
+  </p>
+  <div>
+    {% for reaction_id, label, _ in waiting_for_reaction[3] %}
+    <div>
+      <input type="radio" id="{{ reaction_id }}" name="reaction" value="{{ reaction_id }}">
+      <label for="{{ reaction_id }}">{{ label }}</label>
+    </div>
+    {% endfor %}
+    <div>
+      <input type="radio" id="no-reaction" name="reaction" value="no-reaction" checked>
+      <label for="no-reaction">No Reaction (keep Ready active)</label>
+    </div>
+  </div>
+  {% set spec = trigger.action_spec or {} %}
+  {% if spec.kind == 'move' and waiting_for_reaction[3] %}
+  <button type="button" class="btn btn-primary ready-trigger-move"
+          data-action="{{ waiting_for_reaction[3][0][0] }}">Pick a destination</button>
+  {% endif %}
+  <button type="submit" class="btn btn-primary">Submit Choice</button>
+  {% else %}
+  <h4>Waiting on {{ entity.name }} to release a readied action ({{ trigger.trigger_event }}).</h4>
+  {% endif %}
+</div>

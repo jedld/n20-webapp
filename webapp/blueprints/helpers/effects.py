@@ -196,6 +196,51 @@ def _on_control_override_removed(event):
     _emit_control_override_change(event, 'removed')
 
 
+def _on_reaction_step_window(event):
+    """Mantle of Inspiration and friends (natural20/utils/reaction_steps.py):
+    a reaction step window opened. Announce the grant in the combat log and
+    ping clients so the VTT toast appears and the reaction queue refreshes —
+    the passive GET /reaction_step prompt is the fallback for windows whose
+    controller was never asked (an async offer uses the standard reaction
+    prompt flow instead)."""
+    target = event.get('target')
+    target_brief = _entity_brief(target)
+    target_name = (target_brief or {}).get('name') or 'Someone'
+    feet = event.get('feet') or 0
+
+    try:
+        output_logger = get_output_logger()
+        output_logger.log(
+            f"{target_name} can use its reaction to move up to {feet} feet "
+            "without provoking opportunity attacks.",
+            visibility='public')
+    except Exception:
+        pass
+
+    payload = {
+        'type': 'reaction_step_window',
+        'message': {
+            'id': (target_brief or {}).get('uid'),
+            'name': target_name,
+            'kind': event.get('kind'),
+            'feet': feet,
+        },
+        'position': _entity_position(target),
+    }
+    _emit_to_users(payload, _users_controlling(target))
+
+
+def _on_reaction_step_end(event):
+    target = event.get('source')
+    target_brief = _entity_brief(target)
+    payload = {
+        'type': 'reaction_step_end',
+        'message': {'id': (target_brief or {}).get('uid')},
+        'position': _entity_position(target),
+    }
+    _emit_to_users(payload, _users_controlling(target))
+
+
 def _on_turn_skipped(event):
     target = event.get('target')
     target_brief = _entity_brief(target)
@@ -234,63 +279,6 @@ def _on_turn_skipped(event):
 
 #: True while a coalescing ``refresh_map`` push for zone changes is pending.
 _zone_refresh_in_flight = False
-
-
-def _entity_name(entity):
-    """Display name for a creature (``label()`` when available)."""
-    if entity is None:
-        return None
-    label = getattr(entity, 'label', None)
-    if callable(label):
-        try:
-            return label()
-        except Exception:
-            pass
-    return getattr(entity, 'name', None)
-
-
-def _on_reaction_step_window(event):
-    """Announce a freshly opened reaction step window (Mantle of Inspiration
-    and friends): combat-log line + VTT toast (engine.js reads
-    ``message.name`` / ``message.id``) and re-checks the prompt queue."""
-    target = event.get('target')
-    feet = event.get('feet')
-    name = _entity_name(target) or 'Someone'
-    try:
-        get_output_logger().log(
-            f"{name} can use its reaction to move up to {feet} feet "
-            "without provoking opportunity attacks.",
-            visibility='public',
-        )
-    except Exception:
-        pass
-    socketio = get_socketio()
-    if socketio is None:
-        return
-    socketio.emit('message', {
-        'type': 'reaction_step_window',
-        'message': {
-            'id': getattr(target, 'entity_uid', None),
-            'name': name,
-            'kind': event.get('kind'),
-            'feet': feet,
-        },
-    })
-
-
-def _on_reaction_step_end(event):
-    """A step window closed (used, skipped, or the creature's turn began)."""
-    entity = event.get('source')
-    socketio = get_socketio()
-    if socketio is None:
-        return
-    socketio.emit('message', {
-        'type': 'reaction_step_end',
-        'message': {
-            'id': getattr(entity, 'entity_uid', None),
-            'kind': event.get('kind'),
-        },
-    })
 
 
 def _on_zone_changed(event):

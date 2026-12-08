@@ -8197,6 +8197,49 @@ $(document).ready(() => {
     }, false, (body) => { done(); reportPostFailure(body); });
   });
 
+  // Ready trigger release prompt (SRD 5.2.1 pp. 186-187): a held move adds
+  // a destination picker. The drawn path rides along with the answer POST
+  // (reaction=<action uid> + path JSON) and re-anchors the prepared move
+  // on the server before it runs.
+  $(document).on("click", ".ready-trigger-move", function () {
+    const $prompt = $("#reaction-modal .ready-trigger-prompt");
+    const uid = $prompt.attr("data-uid");
+    if (!uid) return;
+    const actionId = $(this).attr("data-action");
+    ReactionQueue.close();
+    const $entityTile = getEntityTile(uid);
+    if (!$entityTile.length) {
+      // Token not rendered on this client's map yet; re-offer the prompt.
+      setTimeout(() => ReactionQueue.refresh(), 400);
+      return;
+    }
+    const coords = resolveStackPathCoords($entityTile);
+    moveMode = true;
+    source = { x: coords.x, y: coords.y };
+    accumulatedPath = [];
+    pivotPoints = [];
+    currentPosition = null;
+    lastHoverCoords = null;
+    movePath = [];
+    moveModeCallback = (path) => {
+      ajaxPost(
+        "/reaction",
+        { reaction: actionId, path: JSON.stringify(path) },
+        (data) => {
+          // The server commits the held move with this path and
+          // broadcasts dismiss_reaction (or the next prompt): the queue
+          // shows the next prompt or closes cleanly.
+          ReactionQueue.refresh();
+          refreshTurn();
+        },
+      );
+      moveMode = false;
+      movePath = [];
+      try { globalCtx.clearRect(0, 0, globalCanvas.width, globalCanvas.height); } catch (e) {}
+    };
+    showMapToast("Ready trigger: pick a destination.", null, uid, 8000);
+  });
+
   $("#modal-1 .modal-content").on("input", ".volume-slider", function () {
     const volume = parseInt($(this).val());
     $('.volume-display').text(volume + '%');
