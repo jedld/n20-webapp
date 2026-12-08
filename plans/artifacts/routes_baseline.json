@@ -52,6 +52,14 @@
     "rule": "/action"
   },
   {
+    "endpoint": "navigation.save_action_bar_preferences",
+    "methods": [
+      "OPTIONS",
+      "POST"
+    ],
+    "rule": "/action-bar/preferences"
+  },
+  {
     "endpoint": "battle.get_actions",
     "methods": [
       "GET",
@@ -2022,14 +2030,6 @@
     "rule": "/mark_note_read"
   },
   {
-    "endpoint": "navigation.save_action_bar_preferences",
-    "methods": [
-      "OPTIONS",
-      "POST"
-    ],
-    "rule": "/action-bar/preferences"
-  },
-  {
     "endpoint": "mcp.rpc_root",
     "methods": [
       "OPTIONS",
@@ -2393,6 +2393,23 @@
       "POST"
     ],
     "rule": "/reaction"
+  },
+  {
+    "endpoint": "battle.get_reaction_step",
+    "methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "rule": "/reaction_step"
+  },
+  {
+    "endpoint": "battle.skip_reaction_step",
+    "methods": [
+      "OPTIONS",
+      "POST"
+    ],
+    "rule": "/reaction_step/skip"
   },
   {
     "endpoint": "battle.read_letter",

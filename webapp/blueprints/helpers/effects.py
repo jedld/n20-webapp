@@ -195,6 +195,50 @@ def _on_control_override_removed(event):
     _emit_control_override_change(event, 'removed')
 
 
+def _on_reaction_step_window(event):
+    """Mantle of Inspiration and friends (natural20/utils/reaction_steps.py):
+    a reaction step window opened. Announce the grant in the combat log and
+    ping clients so the VTT toast appears and the reaction queue refreshes —
+    the passive GET /reaction_step prompt is the fallback for windows whose
+    controller was never asked (an async offer uses the standard reaction
+    prompt flow instead)."""
+    target = event.get('target')
+    target_brief = _entity_brief(target)
+    target_name = (target_brief or {}).get('name') or 'Someone'
+    feet = event.get('feet') or 0
+
+    try:
+        output_logger = get_output_logger()
+        output_logger.log(
+            f"{target_name} can use its reaction to move up to {feet} feet.",
+            visibility='public')
+    except Exception:
+        pass
+
+    payload = {
+        'type': 'reaction_step_window',
+        'message': {
+            'id': (target_brief or {}).get('uid'),
+            'name': target_name,
+            'kind': event.get('kind'),
+            'feet': feet,
+        },
+        'position': _entity_position(target),
+    }
+    _emit_to_users(payload, _users_controlling(target))
+
+
+def _on_reaction_step_end(event):
+    target = event.get('source')
+    target_brief = _entity_brief(target)
+    payload = {
+        'type': 'reaction_step_end',
+        'message': {'id': (target_brief or {}).get('uid')},
+        'position': _entity_position(target),
+    }
+    _emit_to_users(payload, _users_controlling(target))
+
+
 def _on_turn_skipped(event):
     target = event.get('target')
     target_brief = _entity_brief(target)
@@ -492,6 +536,8 @@ def register_effect_listeners(record_narration_fn):
     event_manager.register_event_listener('control_override_added', _on_control_override_added)
     event_manager.register_event_listener('control_override_removed', _on_control_override_removed)
     event_manager.register_event_listener('turn_skipped', _on_turn_skipped)
+    event_manager.register_event_listener('reaction_step_window', _on_reaction_step_window)
+    event_manager.register_event_listener('reaction_step_end', _on_reaction_step_end)
 
     from webapp.blueprints.helpers.party_travel import handle_party_travel_prompt
     event_manager.register_event_listener('party_travel_prompt', handle_party_travel_prompt)

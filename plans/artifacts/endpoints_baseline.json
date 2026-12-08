@@ -272,6 +272,10 @@
     "rule": "/reaction"
   },
   {
+    "endpoint": "battle.get_reaction_step",
+    "rule": "/reaction_step"
+  },
+  {
     "endpoint": "battle.get_spell",
     "rule": "/spells"
   },
@@ -330,6 +334,10 @@
   {
     "endpoint": "battle.reset_narrations",
     "rule": "/reset_narrations"
+  },
+  {
+    "endpoint": "battle.skip_reaction_step",
+    "rule": "/reaction_step/skip"
   },
   {
     "endpoint": "battle.start_battle",
@@ -1194,6 +1202,10 @@
   {
     "endpoint": "navigation.response",
     "rule": "/response"
+  },
+  {
+    "endpoint": "navigation.save_action_bar_preferences",
+    "rule": "/action-bar/preferences"
   },
   {
     "endpoint": "navigation.switch_map",

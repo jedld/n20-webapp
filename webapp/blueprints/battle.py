@@ -1080,6 +1080,12 @@ def handle_reaction():
 
     if reaction_id == 'no-reaction':
         _resend_reaction(handler, None)
+    elif reaction_id == 'step-move':
+        # Reaction step window (Mantle of Inspiration and friends): the
+        # drawn path becomes the flagged step move, stored on the granting
+        # action (add_reaction) and folded into its re-resolution by
+        # natural20/utils/reaction_steps.offer_step_window.
+        _resend_reaction(handler, _reaction_step_move(entity, request.form.get('path')))
     else:
         for _, _, action in valid_actions_str:
             print(f"action {action.uid} == reaction {reaction_id}")
@@ -1087,6 +1093,22 @@ def handle_reaction():
                 print(f"selected action {action}")
                 _resend_reaction(handler, action)
                 break
+    # Destination picker (ready trigger move prompt, reactions/
+    # ready_trigger.html; reaction step window, reactions/reaction_step.html):
+    # the drawn path rides along with the answer. Re-anchor the prepared
+    # move on it (same ordering as the /action MoveAction route) before the
+    # action runs, so the player's drawn route replaces the resolver's
+    # pre-built one.
+    raw_path = request.form.get('path')
+    if raw_path:
+        try:
+            drawn = json.loads(raw_path)
+        except (TypeError, ValueError):
+            drawn = None
+        if drawn:
+            move_path = sorted([(int(index), [int(coord[0]), int(coord[1])]) for index, coord in enumerate(drawn)])
+            move_path = [coords for _, coords in move_path]
+            handler.action.move_path = move_path
     get_current_game().clear_reaction_input()
     try:
         # Use the lock to make the operation atomic
@@ -1130,6 +1152,108 @@ def handle_reaction():
             get_socketio().emit('message', {'type': 'dismiss_reaction', 'message': {}})
 
     return jsonify(status='ok')
+
+
+def _reaction_step_move(entity, raw_path):
+    """Build the flagged reaction-step MoveAction for a confirmed path.
+
+    The drawn path rides along with the answer POST (engine.js posts the
+    finished path as JSON). The move is flagged ``reaction_move`` so it is
+    treated as the reaction step: a fresh full-speed budget, no opportunity
+    attacks provoked, paid with the creature's reaction, and the open step
+    window closes when it fires. Returns None for a malformed path.
+    """
+    if not raw_path:
+        return None
+    try:
+        drawn = json.loads(raw_path)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(drawn, (list, tuple)) or len(drawn) < 2:
+        return None
+    move_path = []
+    for coord in drawn:
+        if not isinstance(coord, (list, tuple)) or len(coord) < 2:
+            return None
+        try:
+            move_path.append([int(coord[0]), int(coord[1])])
+        except (TypeError, ValueError):
+            return None
+    move = MoveAction(get_game_session(), entity, 'move')
+    move.move_path = move_path
+    move.reaction_move = True
+    move.ignore_opportunity_attacks = True
+    move.as_reaction = True
+    return move
+
+
+@battle_bp.route('/reaction_step', methods=['GET'])
+def get_reaction_step():
+    """Passive reaction step window prompt (Mantle of Inspiration and
+    friends, natural20/utils/reaction_steps.py).
+
+    Renders the step prompt for every combatant holding an open window that
+    was never asked about it (a controller that could not be reached, or a
+    window opened outside the reaction loop). While an async reaction_step
+    offer is pending the standard GET/POST /reaction owns the UI, so this
+    stays silent then. An empty fragment when nothing waits, so the client's
+    ReactionQueue closes cleanly.
+    """
+    game = get_current_game()
+    battle = game.get_current_battle()
+    if battle is None:
+        return ''
+    from natural20.utils import reaction_steps
+    # A pending async offer owns the prompt UI (GET/POST /reaction); stay
+    # silent so the modal is not double-rendered.
+    pending = getattr(game, 'waiting_for_reaction', None)
+    if isinstance(pending, (list, tuple)) and len(pending) >= 2 \
+            and getattr(pending[1], 'reaction_type', None) == reaction_steps.REACTION_STEP_TYPE:
+        return ''
+    windowed = []
+    for entity, state in (battle.entities or {}).items():
+        window = (state or {}).get(reaction_steps.STEP_KEY)
+        if isinstance(window, dict):
+            windowed.append((entity, window))
+    if not windowed:
+        return ''
+    from markupsafe import Markup
+    parts = []
+    for entity, window in windowed:
+        parts.append(render_template('reactions/reaction_step.html',
+                                     username=session['username'],
+                                     step_entity=entity,
+                                     step_window=window,
+                                     waiting_for_reaction=None,
+                                     battle=battle))
+    return Markup(''.join(parts))
+
+
+@battle_bp.route('/reaction_step/skip', methods=['POST'])
+def skip_reaction_step():
+    """Close a combatant's reaction step window ("Don't move").
+
+    The window would otherwise stay open until the creature's next turn;
+    skipping ends it early without spending the reaction.
+    """
+    game = get_current_game()
+    battle = game.get_current_battle()
+    data = request.get_json(silent=True) or {}
+    uid = data.get('entity_uid')
+    entity = None
+    if battle is not None and uid:
+        entity = battle.entity_by_uid(uid)
+    if entity is None and uid:
+        entity = game.get_entity_by_uid(uid)
+    if entity is None:
+        return jsonify(status='error', message='entity not found'), 404
+    from natural20.utils import reaction_steps
+    window = reaction_steps.step_window(entity, battle)
+    if window is None:
+        return jsonify(status='error', message='no step window open'), 409
+    reaction_steps.clear_step_window(battle, entity, notify=True)
+    return jsonify(status='ok')
+
 
 @battle_bp.route('/manual_roll', methods=['POST'])
 def manual_roll():
