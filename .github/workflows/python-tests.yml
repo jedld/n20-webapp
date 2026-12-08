@@ -18,20 +18,20 @@ jobs:
       # dirname(tests/webapp/x.py)/../../.. . Reproduce that layout exactly:
       # check the engine out first, then this repo inside it, then campaigns.
       - name: Checkout engine
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: ${{ vars.NATURAL20_ENGINE_REPO || 'jedld/natural_20.py' }}
           path: natural_20.py
 
       - name: Checkout webapp
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           path: natural_20.py/n20-webapp
 
       # The campaigns repo is private: expose it via the read-only deploy key
       # secret N20_CAMPAIGNS_SSH_KEY (add one under Settings -> Deploy keys).
       - name: Checkout campaigns
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: ${{ vars.N20_CAMPAIGNS_REPO || 'jedld/n20-campaigns' }}
           path: natural_20.py/user_levels
@@ -39,7 +39,7 @@ jobs:
           lfs: true
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: pip

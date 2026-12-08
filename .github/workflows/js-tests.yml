@@ -16,17 +16,17 @@ jobs:
       # ../../../tests/fixtures probe resolves. The engine repo is public, so
       # no deploy key is needed for this read-only checkout.
       - name: Checkout engine
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: ${{ vars.NATURAL20_ENGINE_REPO || 'jedld/natural_20.py' }}
           path: natural_20.py
 
       - name: Checkout webapp
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           path: natural_20.py/n20-webapp
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: "20"
           cache: npm
