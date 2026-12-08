@@ -7,6 +7,8 @@
     <link href="/libs/bootstrap/3.3.7/css/bootstrap.min.css" rel="stylesheet">
     <link href="{{ asset_url('styles.css') }}" rel="stylesheet">
     <link href="{{ asset_url('notebook.css') }}" rel="stylesheet">
+    <link href="{{ asset_url('minimap.css') }}" rel="stylesheet">
+    <link href="{{ asset_url('measure_tool.css') }}" rel="stylesheet">
     <script src="/libs/jquery/jquery-3.2.1.min.js"></script>
     <script src="/libs/bootstrap/3.3.7/js/bootstrap.min.js"></script>
     <script src="/libs/socket.io/socket.io.min.js"></script>
@@ -23,6 +25,9 @@
     <script src="{{ asset_url('path_compute.js') }}"></script>
     <script src="{{ asset_url('engine.js') }}"></script>
     <script src="{{ asset_url('notebook.js') }}"></script>
+    <script src="{{ asset_url('minimap.js') }}"></script>
+    <script src="{{ asset_url('turn_order_minimize.js') }}"></script>
+    <script src="{{ asset_url('measure_tool.js') }}"></script>
     {% if 'dm' in role %}
     <link href="{{ asset_url('ai_config.css') }}" rel="stylesheet">
     <script src="{{ asset_url('ai_config.js') }}"></script>
@@ -946,6 +951,23 @@
             </div>
             {% endif %}
             <div class="vtt-menu-section">
+                <h2 class="vtt-menu-section-label">View</h2>
+                <ul>
+                    <li>
+                      <button type="button" id="minimap-toggle" class="vtt-menu-item" title="Show / hide the minimap">
+                        <span class="glyphicon glyphicon-screenshot" aria-hidden="true"></span>
+                        <span class="vtt-menu-label">Minimap</span>
+                      </button>
+                    </li>
+                    <li>
+                      <button type="button" id="measure-toggle" class="vtt-menu-item" title="Measure distances and spell areas (line, sphere, cone, cube)">
+                        <span class="glyphicon glyphicon-resize-horizontal" aria-hidden="true"></span>
+                        <span class="vtt-menu-label">Measure</span>
+                      </button>
+                    </li>
+                </ul>
+            </div>
+            <div class="vtt-menu-section">
                 <h2 class="vtt-menu-section-label">Session</h2>
                 <ul>
                     <li>
@@ -1576,6 +1598,8 @@
               <button id="start-initiative" class="btn btn-sm btn-light">Roll Initiative</button>
             </div>
           {% endif %}
+          <button id="turn-order-minimize" class="turn-order-minimize" type="button"
+                  aria-expanded="true" title="Minimize turn order">&minus;</button>
         </div>
 
         {% if battle and 'dm' in role %}

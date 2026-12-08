@@ -1,3 +1,14 @@
+{% if battle is not none %}
+  {# D&D 5e counts combat rounds from 1; battle.round is 0-based during the
+     first pass of the initiative order. Rendered at the top of #turn-order
+     so it updates on every turn-order refresh, for DM and players alike. #}
+  {% set display_round = battle_round|default(battle.round, true) %}
+  <div class="round-indicator" title="Combat round — the initiative order repeats within each numbered round">
+    <span class="round-indicator-icon glyphicon glyphicon-repeat" aria-hidden="true"></span>
+    <span class="round-indicator-label">Round</span>
+    <span class="round-indicator-number">{{ display_round + 1 }}</span>
+  </div>
+{% endif %}
 {% set held_uid = dm_turn_hold|default(none) %}
 {% if 'dm' in role %}
   <div class="dm-pacing-bar" data-held-uid="{{ held_uid or '' }}">

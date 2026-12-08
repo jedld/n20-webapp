@@ -1,0 +1,30 @@
+{# Reaction step window prompt (Mantle of Inspiration and friends).
+   Rendered in two contexts:
+   * async offer — GET /reaction while the game loop waits for this
+     creature's controller (data-async="1"): the answer must go back
+     through POST /reaction (reaction=step-move + path, or no-reaction);
+   * passive window — GET /reaction_step for a window whose controller was
+     never asked (data-async="0"): answered through /reaction_step routes. #}
+{% set async_offer = waiting_for_reaction is defined and waiting_for_reaction %}
+{% if async_offer %}
+  {% set entity = waiting_for_reaction[0] %}
+  {% set step_window = waiting_for_reaction[1].step_window %}
+{% else %}
+  {% set entity = step_entity %}
+{% endif %}
+<div class="reaction-step-prompt" data-uid="{{ entity.entity_uid }}"
+     data-feet="{{ step_window.feet }}" data-async="{{ '1' if async_offer else '0' }}">
+  <img class="current-turn-img" src="/assets/{{ entity.token_image() }}" style="max-width: 75px;">
+  {% if controller_of(entity.entity_uid, username) %}
+  <h4>Reaction step available</h4>
+  <p>{{ entity.name }} can use its reaction to move up to
+     <strong>{{ step_window.feet }} ft</strong> without provoking
+     opportunity attacks{% if async_offer %} — take it now or pass on the
+     opportunity.{% else %} (this window closes at the start of its next
+     turn).{% endif %}</p>
+  <button type="button" class="btn btn-primary reaction-step-move">Step (pick a destination)</button>
+  <button type="button" class="btn reaction-step-skip">Don't move</button>
+  {% else %}
+  <h4>Waiting for {{ entity.name }} to take its reaction step.</h4>
+  {% endif %}
+</div>

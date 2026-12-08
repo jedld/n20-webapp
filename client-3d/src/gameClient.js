@@ -81,6 +81,17 @@ export function createGameClient({ username } = {}) {
       return parseBody(res);
     },
 
+    /** Generic same-origin JSON POST (instruction runs, misc panels). */
+    async postJson(path, body = {}) {
+      const res = await fetch(path, {
+        method: 'POST',
+        credentials: 'include',
+        headers: jsonHeaders,
+        body: JSON.stringify(body),
+      });
+      return parseBody(res);
+    },
+
     async postEndTurn() {
       const res = await fetch('/end_turn', {
         method: 'POST',

@@ -419,6 +419,136 @@ body.vtt-3d #zoom-level {
   font-weight: 600;
 }
 
+/* Measure dock (docs/VTT_3D.md): toggle lives in the zoom chrome; the
+   shape/size panel docks under it while the tool is active. */
+body.vtt-3d #vtt3d-measure.is-active {
+  background: #6b5312;
+  color: #ffe9a8;
+  border-color: #ffd75a;
+}
+
+.vtt3d-measure-panel {
+  margin-top: 8px;
+  padding: 6px 8px;
+  background: rgba(12, 14, 20, 0.92);
+  color: #f4ead9;
+  border: 1px solid rgba(228, 201, 149, 0.38);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  border-radius: 6px;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vtt3d-measure-panel[hidden] {
+  display: none;
+}
+
+.vtt3d-measure-shapes {
+  display: flex;
+  gap: 4px;
+}
+
+.vtt3d-measure-shape {
+  padding: 3px 8px;
+  border: 1px solid rgba(228, 201, 149, 0.4);
+  border-radius: 4px;
+  background: #2a241c;
+  color: #f4ead9;
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.vtt3d-measure-shape:hover {
+  background: #3d3428;
+}
+
+.vtt3d-measure-shape.is-active {
+  background: #6b5312;
+  border-color: #ffd75a;
+  color: #ffe9a8;
+}
+
+.vtt3d-measure-size {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vtt3d-measure-size label {
+  margin: 0;
+  font-weight: 600;
+}
+
+.vtt3d-measure-size select {
+  background: #241f19;
+  color: #f4ead9;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 4px;
+  padding: 2px 4px;
+}
+
+.vtt3d-measure-status {
+  color: #cbb98f;
+  font-size: 11px;
+}
+
+/* Distance / shape chip projected over the tabletop (measure.js). */
+.measure-chip {
+  white-space: pre-line;
+}
+
+/* Instruct panel (ui/instructionPanel.js): modal shell reuses
+   .vtt-3d-note-modal; these style its body pieces. */
+.vtt-3d-instruction-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vtt-3d-instruction-hint {
+  margin: 0;
+  font-size: 12px;
+  color: #cbb98f;
+}
+
+.vtt-3d-instruction-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: #241f19;
+  color: #f4ead9;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 4px;
+  padding: 6px 8px;
+}
+
+.vtt-3d-instruction-buttons {
+  display: flex;
+  gap: 6px;
+}
+
+.vtt-3d-instruction-log {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  font-size: 12px;
+}
+
+.vtt-3d-instruction-log li {
+  padding: 2px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.vtt-3d-instruction-status {
+  min-height: 1em;
+  color: #8fb0d8;
+  font-size: 12px;
+}
+
 .vtt-3d-illumination label {
   margin: 0;
   font-weight: 600;

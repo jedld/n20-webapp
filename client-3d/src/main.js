@@ -6,7 +6,9 @@ import { isAttackTargeting, isMeleeRange, isTargetingStep, rangeFeet, targetingM
 import { pathReaches } from './input/movement.js';
 import { playAttackEffect, playSpellEffect } from './fx/SpellEffects.js';
 import { createObjectHud } from './scene/objectHud.js';
+import { createMeasureOverlay } from './scene/measure.js';
 import { createReactionPanel } from './ui/reactionPanel.js';
+import { createInstructionPanel } from './ui/instructionPanel.js';
 import { initTokenModelPanel } from './ui/tokenModelPanel.js';
 
 const cfg = window.N20_3D || {};
@@ -161,6 +163,20 @@ async function main() {
     postReaction: (value) => client.postReaction(value),
     onResolved: () => scheduleRefresh(60),
   });
+  // Player instructions (System One "Instruct"): the action bar carries the
+  // same .action-instruction button as the 2D view; the panel posts
+  // /instruction, then polls /instruction/step until the run resolves.
+  const instructionPanel = createInstructionPanel({
+    postJson: (path, body) => client.postJson(path, body),
+    onResolved: () => scheduleRefresh(60),
+    onStep: (text) => setStatus(text),
+    onStarted: (entityUid) => {
+      hideActionBar();
+      const ent = (state?.entities || []).find((e) => String(e.uid) === String(entityUid));
+      if (ent) scene.focusEntity(ent.uid);
+      setStatus('Instruction running…');
+    },
+  });
   const noteModal = document.getElementById('noteModal');
   const noteModalTitle = document.getElementById('noteModalTitle');
   const noteModalContent = document.getElementById('noteModalContent');
@@ -235,6 +251,65 @@ async function main() {
     },
   });
   scene.hudHooks.push(() => objectHud.project());
+
+  // On-board measuring tool (docs/VTT_3D.md): toggle in the zoom chrome,
+  // shape/size panel below it; canvas clicks/hovers feed the overlay while
+  // it is active (Esc clears pending points, then exits; M toggles).
+  const measure = createMeasureOverlay(scene);
+  scene.hudHooks.push(() => measure.project());
+  const measureBtn = document.getElementById('vtt3d-measure');
+  const measurePanel = document.getElementById('vtt3d-measure-panel');
+  const measureStatusEl = document.getElementById('vtt3d-measure-status');
+  const measureSizeEl = document.getElementById('vtt3d-measure-size-input');
+
+  function syncMeasureUi() {
+    const s = measure.state;
+    measureBtn?.classList.toggle('is-active', s.active);
+    measureBtn?.setAttribute('aria-pressed', s.active ? 'true' : 'false');
+    if (measurePanel) measurePanel.hidden = !s.active;
+    if (!measureStatusEl) return;
+    if (!s.active) {
+      measureStatusEl.textContent = '';
+    } else if (!s.a) {
+      measureStatusEl.textContent = 'Click a square, token or object to set the start point.';
+    } else if (!s.b) {
+      const endWord = s.shape === 'sphere' ? 'the radius edge'
+        : (s.shape === 'cone' || s.shape === 'cube') ? 'the facing direction'
+          : 'the END point';
+      measureStatusEl.textContent = `Start (${s.a.x},${s.a.y}) — now click ${endWord}.`;
+    } else {
+      measureStatusEl.textContent = `(${s.a.x},${s.a.y}) → (${s.b.x},${s.b.y}) · click to start a new span.`;
+    }
+  }
+
+  function setMeasureActive(on) {
+    measure.setActive(on);
+    syncMeasureUi();
+  }
+
+  measureBtn?.addEventListener('click', () => setMeasureActive(!measure.state.active));
+  measurePanel?.querySelectorAll('.vtt3d-measure-shape').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      measure.setShape(btn.getAttribute('data-measure-shape'));
+      measurePanel.querySelectorAll('.vtt3d-measure-shape').forEach((b) => {
+        b.classList.toggle('is-active', b === btn);
+      });
+      syncMeasureUi();
+    });
+  });
+  measureSizeEl?.addEventListener('change', () => {
+    measure.setSizeFt(Math.max(5, parseInt(measureSizeEl.value, 10) || 15));
+  });
+
+  // Snap a clicked/hovered square to the token standing on it so multi-square
+  // creatures measure footprint-to-footprint (2D parity: pointFromTileEl).
+  function measurePoint(grid) {
+    if (!grid) return null;
+    const ent = occupantsAt(state, grid.x, grid.y)[0];
+    return ent
+      ? { x: grid.x, y: grid.y, mult: Math.max(1, Number(ent.size) || 1) }
+      : { x: grid.x, y: grid.y };
+  }
   const illumPanel = document.getElementById('vtt3d-illumination');
   const illumSlider = document.getElementById('vtt3d-illumination-slider');
   const illumValue = document.getElementById('vtt3d-illumination-value');
@@ -523,11 +598,13 @@ async function main() {
       objectHud.rebuild(state.objects || []);
       objectHud.setHover(null);
       clearHoverMoveChip();
+      measure.refresh();
       if (mapNameEl && state.map?.name) mapNameEl.textContent = state.map.name;
       const mapId = `${state.map?.background || ''}|${(state.map?.size || []).join('x')}`;
       if (mapId !== lastMapName) {
         lastMapName = mapId;
         closeLootPanel();
+        measure.clear();
         client.requestEffects();
       }
       syncIlluminationUi(state);
@@ -583,6 +660,13 @@ async function main() {
         noteModal.hidden = true;
         return;
       }
+      // Measure tool: first Esc clears the pending points, second exits.
+      if (measure.state.active) {
+        if (measure.state.a || measure.state.b) measure.clear();
+        else setMeasureActive(false);
+        syncMeasureUi();
+        return;
+      }
       hideActionBar();
       resetMode();
     }
@@ -594,6 +678,13 @@ async function main() {
         e.preventDefault();
         commitWaypoint();
       }
+    }
+    // M: toggle the measure tool (2D parity; the 2D twin has no hotkey but
+    // the 3D chrome has room for one next to zoom).
+    if ((e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const el = e.target;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
+      setMeasureActive(!measure.state.active);
     }
   });
 
@@ -665,6 +756,13 @@ async function main() {
           ev.preventDefault();
           ev.stopPropagation();
           await requestEndTurn(btn);
+        });
+      });
+      actionBarContent.querySelectorAll('.action-instruction').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          instructionPanel.open(entity.uid);
         });
       });
     } catch (err) {
@@ -969,6 +1067,10 @@ async function main() {
       return;
     }
     const grid = scene.gridFromEvent(event);
+    if (measure.state.active) {
+      const pt = measurePoint(grid);
+      if (pt) measure.hover(pt);
+    }
     if (mode.kind === 'idle') {
       if (grid) objectHud.setHover(grid, hoverInteractables());
       else objectHud.setHover(null);
@@ -1087,6 +1189,15 @@ async function main() {
     if (!isClickNotDrag(start, { x: event.clientX, y: event.clientY })) return;
     const grid = scene.gridFromEvent(event);
     if (!grid) return;
+    if (measure.state.active) {
+      // Measure mode consumes battlefield clicks (2D parity): first click
+      // sets the anchor, second finishes the span; further clicks start a
+      // new span from the clicked square.
+      event.preventDefault();
+      measure.click(measurePoint(grid) || grid);
+      syncMeasureUi();
+      return;
+    }
     if (mode.kind === 'move') {
       event.preventDefault();
       const path = mode.path;

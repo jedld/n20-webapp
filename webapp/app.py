@@ -3962,7 +3962,9 @@ def action():
                             action_info['param'] = action['param']
                             return jsonify(action_info)
                     elif param_details['type'] == 'select_choice':
-                        if choice:
+                        # ``is not None``: a falsy choice value (e.g. 0 for
+                        # "no push" on Repelling Blast) is still an answer.
+                        if choice is not None:
                             action = action['next'](choice)
                             continue
                         else:

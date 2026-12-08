@@ -1068,6 +1068,34 @@ def _resend_reaction(handler, chosen):
         handler.send(chosen)
 
 
+def _reaction_step_move(entity, path_json):
+    """Flagged reaction-step MoveAction for POST /reaction reaction=step-move
+    (Mantle of Inspiration and friends, see natural20/utils/reaction_steps).
+
+    ``path_json`` is the JSON list of [x, y] squares the player drew; the
+    granting action's re-resolution stores this move via ``add_reaction``
+    and ``MoveAction.apply`` pays the reaction and closes the window.
+    Returns None for a missing / malformed path so the route answers 400."""
+    if not path_json:
+        return None
+    try:
+        raw = json.loads(path_json) if isinstance(path_json, str) else path_json
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(raw, list) or len(raw) < 2:
+        return None
+    try:
+        move_path = [[int(point[0]), int(point[1])] for point in raw]
+    except (TypeError, ValueError, IndexError, KeyError):
+        return None
+    action = MoveAction(get_game_session(), entity, 'move')
+    action.move_path = move_path
+    action.reaction_move = True
+    action.ignore_opportunity_attacks = True
+    action.as_reaction = True
+    return action
+
+
 @battle_bp.route('/reaction', methods=['POST'])
 def handle_reaction():
     battle = get_current_game().get_current_battle()
@@ -1078,7 +1106,14 @@ def handle_reaction():
         return jsonify(error="No reaction expected"), 400
     entity, handler, generator, valid_actions_str = get_current_game().waiting_for_reaction_input()
 
-    if reaction_id == 'no-reaction':
+    if reaction_id == 'step-move':
+        # The player confirmed a finished step path for the async offer
+        # (the game loop waits on this creature's controller).
+        move = _reaction_step_move(entity, request.form.get('path'))
+        if move is None:
+            return jsonify(error="No path provided for the reaction step"), 400
+        _resend_reaction(handler, move)
+    elif reaction_id == 'no-reaction':
         _resend_reaction(handler, None)
     else:
         for _, _, action in valid_actions_str:
@@ -1129,6 +1164,63 @@ def handle_reaction():
             # on screen with nothing left to answer.
             get_socketio().emit('message', {'type': 'dismiss_reaction', 'message': {}})
 
+    return jsonify(status='ok')
+
+@battle_bp.route('/reaction_step', methods=['GET'])
+def get_reaction_step():
+    """Passive reaction-step window prompt (Mantle of Inspiration and
+    friends, see natural20/utils/reaction_steps).
+
+    Renders the prompt for the first combatant holding an open step window.
+    While an async offer is pending (the game loop waits in
+    ``waiting_for_reaction``) GET /reaction owns the UI, so this stays
+    silent instead of double-prompting. An empty fragment when nothing
+    waits on this client — the reaction queue closes its modal then."""
+    game = get_current_game()
+    battle = game.get_current_battle()
+    if battle is None:
+        return ''
+    pending = getattr(game, 'waiting_for_reaction', None)
+    if isinstance(pending, (list, tuple)) and len(pending) >= 2 and \
+            getattr(pending[1], 'reaction_type', None) == 'reaction_step':
+        return ''
+    from natural20.utils import reaction_steps
+    step_entity = None
+    step_window = None
+    for entity in list(getattr(battle, 'entities', None) or {}):
+        window = reaction_steps.step_window(entity, battle)
+        if window is not None:
+            step_entity = entity
+            step_window = window
+            break
+    if step_entity is None:
+        return ''
+    return render_template('reactions/reaction_step.html',
+                           username=session['username'],
+                           battle=battle,
+                           step_entity=step_entity,
+                           step_window=step_window,
+                           waiting_for_reaction=None)
+
+@battle_bp.route('/reaction_step/skip', methods=['POST'])
+def skip_reaction_step():
+    """Passive-window answer: "Don't move" — the window closes (the engine
+    event narrates it; a later out-of-turn move still converts into the
+    reaction step through the /action route while the reaction is unspent)."""
+    game = get_current_game()
+    battle = game.get_current_battle()
+    payload = request.get_json(silent=True) or {}
+    entity_uid = payload.get('entity_uid')
+    if not entity_uid and request.form:
+        entity_uid = request.form.get('entity_uid')
+    entity = game.get_entity_by_uid(entity_uid) if entity_uid else None
+    if entity is None:
+        return jsonify(status='error', message='Unknown creature.'), 404
+    from natural20.utils import reaction_steps
+    if reaction_steps.step_window(entity, battle) is None:
+        return jsonify(status='error',
+                       message='No reaction step window is open for that creature.'), 409
+    reaction_steps.clear_step_window(battle, entity, notify=True)
     return jsonify(status='ok')
 
 @battle_bp.route('/manual_roll', methods=['POST'])
@@ -1702,7 +1794,9 @@ def action():
                             action_info['param'] = action['param']
                             return jsonify(action_info)
                     elif param_details['type'] == 'select_choice':
-                        if choice:
+                        # ``is not None``: a falsy choice value (e.g. 0 for
+                        # "no push" on Repelling Blast) is still an answer.
+                        if choice is not None:
                             action = action['next'](choice)
                             continue
                         else:

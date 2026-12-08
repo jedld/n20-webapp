@@ -1,0 +1,89 @@
+/* Floating minimap panel (webapp/static/minimap.js). */
+#minimap-panel {
+  position: fixed;
+  z-index: 900;
+  width: 220px;
+  background: rgba(24, 27, 34, 0.92);
+  border: 1px solid rgba(140, 150, 170, 0.35);
+  border-radius: 8px;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45);
+  color: #dce2ec;
+  font-size: 12px;
+  user-select: none;
+}
+
+#minimap-panel .minimap-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  cursor: move;
+  border-bottom: 1px solid rgba(140, 150, 170, 0.25);
+  background: rgba(40, 45, 56, 0.9);
+  border-radius: 8px 8px 0 0;
+}
+
+#minimap-panel .minimap-title {
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-size: 11px;
+  color: #aeb8c8;
+}
+
+#minimap-panel .minimap-btn {
+  background: transparent;
+  border: none;
+  color: #cfd6e2;
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 6px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+#minimap-panel .minimap-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+#minimap-canvas {
+  display: block;
+  width: 100%;
+  cursor: pointer;
+  border-radius: 0 0 8px 8px;
+}
+
+#minimap-panel.is-dragging {
+  opacity: 0.85;
+  cursor: move;
+}
+
+#minimap-panel .minimap-resize {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+  background:
+    linear-gradient(135deg, transparent 0 50%, rgba(180, 190, 205, 0.55) 50% 60%, transparent 60% 100%);
+  border-radius: 0 0 8px 0;
+}
+
+#minimap-toggle-btn {
+  margin-top: 8px;
+}
+
+#minimap-toggle-btn.is-active {
+  border-color: #ffc857;
+  color: #ffc857;
+}
+
+/* Fallback when the map chrome docks are not present on the page. */
+body > #minimap-toggle-btn {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 900;
+}

@@ -7,6 +7,7 @@ side-effects.
 """
 
 import logging
+import time
 
 from .runtime_state import (
     get_socketio,
@@ -225,6 +226,100 @@ def _on_turn_skipped(event):
         'position': _entity_position(target),
     }
     _emit_to_users(payload, _users_controlling(target))
+
+
+# ---------------------------------------------------------------------------
+# Reaction step windows + persistent-zone refresh
+# ---------------------------------------------------------------------------
+
+#: True while a coalescing ``refresh_map`` push for zone changes is pending.
+_zone_refresh_in_flight = False
+
+
+def _entity_name(entity):
+    """Display name for a creature (``label()`` when available)."""
+    if entity is None:
+        return None
+    label = getattr(entity, 'label', None)
+    if callable(label):
+        try:
+            return label()
+        except Exception:
+            pass
+    return getattr(entity, 'name', None)
+
+
+def _on_reaction_step_window(event):
+    """Announce a freshly opened reaction step window (Mantle of Inspiration
+    and friends): combat-log line + VTT toast (engine.js reads
+    ``message.name`` / ``message.id``) and re-checks the prompt queue."""
+    target = event.get('target')
+    feet = event.get('feet')
+    name = _entity_name(target) or 'Someone'
+    try:
+        get_output_logger().log(
+            f"{name} can use its reaction to move up to {feet} feet "
+            "without provoking opportunity attacks.",
+            visibility='public',
+        )
+    except Exception:
+        pass
+    socketio = get_socketio()
+    if socketio is None:
+        return
+    socketio.emit('message', {
+        'type': 'reaction_step_window',
+        'message': {
+            'id': getattr(target, 'entity_uid', None),
+            'name': name,
+            'kind': event.get('kind'),
+            'feet': feet,
+        },
+    })
+
+
+def _on_reaction_step_end(event):
+    """A step window closed (used, skipped, or the creature's turn began)."""
+    entity = event.get('source')
+    socketio = get_socketio()
+    if socketio is None:
+        return
+    socketio.emit('message', {
+        'type': 'reaction_step_end',
+        'message': {
+            'id': getattr(entity, 'entity_uid', None),
+            'kind': event.get('kind'),
+        },
+    })
+
+
+def _on_zone_changed(event):
+    """Coalesced ``refresh_map`` push when persistent zones appear/disappear.
+
+    Spell zones and battle-script barriers tick on the engine's own schedule
+    with no action flow behind them; without a push (and its render-epoch
+    bump) clients keep a stale map until a browser reload. A burst of zone
+    events (a barrier script raising several zones in one step) collapses
+    into a single push."""
+    global _zone_refresh_in_flight
+    socketio = get_socketio()
+    if socketio is None:
+        return
+    if _zone_refresh_in_flight:
+        return
+    _zone_refresh_in_flight = True
+
+    def _flush():
+        global _zone_refresh_in_flight
+        try:
+            # Short coalescing window: zones raised in the same engine step
+            # land before the single push goes out.
+            time.sleep(0.1)
+            socketio.emit('message', {'type': 'refresh_map'})
+        finally:
+            _zone_refresh_in_flight = False
+
+    socketio.start_background_task(_flush)
 
 
 def _resolve_victory_variant(session, section):
@@ -492,6 +587,9 @@ def register_effect_listeners(record_narration_fn):
     event_manager.register_event_listener('control_override_added', _on_control_override_added)
     event_manager.register_event_listener('control_override_removed', _on_control_override_removed)
     event_manager.register_event_listener('turn_skipped', _on_turn_skipped)
+    event_manager.register_event_listener('reaction_step_window', _on_reaction_step_window)
+    event_manager.register_event_listener('reaction_step_end', _on_reaction_step_end)
+    event_manager.register_event_listener('zone_changed', _on_zone_changed)
 
     from webapp.blueprints.helpers.party_travel import handle_party_travel_prompt
     event_manager.register_event_listener('party_travel_prompt', handle_party_travel_prompt)

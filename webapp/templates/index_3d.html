@@ -39,6 +39,30 @@
             <button id="zoom-in" type="button" title="Zoom In">+</button>
             <button id="zoom-reset" type="button" title="Reset camera">Reset</button>
             <button id="camera-topdown" type="button" title="Top-down view">Top</button>
+            <button id="vtt3d-measure" type="button" title="Measure distances and spell areas (line, sphere, cone, cube) · M">Measure</button>
+        </div>
+        {# On-board measuring tool (docs/VTT_3D.md): gold rule + spell-area
+           shape previews; same grid math as the 2D ruler. Panel shows while
+           the tool is active. #}
+        <div id="vtt3d-measure-panel" class="vtt3d-measure-panel" hidden>
+            <div class="vtt3d-measure-shapes" role="group" aria-label="Measure shape">
+                <button type="button" class="vtt3d-measure-shape is-active" data-measure-shape="line" title="Straight distance">Line</button>
+                <button type="button" class="vtt3d-measure-shape" data-measure-shape="sphere" title="Sphere / burst radius">Sphere</button>
+                <button type="button" class="vtt3d-measure-shape" data-measure-shape="cone" title="Cone">Cone</button>
+                <button type="button" class="vtt3d-measure-shape" data-measure-shape="cube" title="Cube">Cube</button>
+            </div>
+            <div class="vtt3d-measure-size">
+                <label for="vtt3d-measure-size-input">Area</label>
+                <select id="vtt3d-measure-size-input" title="Cone range / cube side / sphere default radius">
+                    <option value="5">5 ft</option>
+                    <option value="10">10 ft</option>
+                    <option value="15" selected>15 ft</option>
+                    <option value="20">20 ft</option>
+                    <option value="30">30 ft</option>
+                    <option value="60">60 ft</option>
+                </select>
+            </div>
+            <div id="vtt3d-measure-status" class="vtt3d-measure-status" role="status" aria-live="polite"></div>
         </div>
         {# Hover altitude stepper (docs/ELEVATION.md): shown while a
            creature you control is flying. Up/down costs 1 ft movement per ft. #}

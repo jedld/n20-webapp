@@ -1,0 +1,175 @@
+/* Measure tool (all users): dock button + panel for the 2D VTT ruler
+   (static/measure_tool.js). See docs/WEBAPP_BLUEPRINTS.md. */
+
+/* Measure mode is unmistakable: crosshair cursor on the map, a dashed gold
+   frame over the viewport, and a floating "MEASURE MODE" banner. */
+body.measure-mode .tiles-container,
+body.measure-mode .tiles-container .tile,
+body.measure-mode .tiles-container .entity,
+body.measure-mode .tiles-container .object-container {
+  cursor: crosshair;
+}
+
+/* Hover "Move here" chips must not survive / appear in measure mode. */
+body.measure-mode .move-quick-action-layer,
+body.measure-mode .object-quick-actions {
+  display: none !important;
+}
+
+body.measure-mode::after {
+  content: "";
+  position: fixed;
+  inset: 4px;
+  border: 2px dashed rgba(255, 209, 91, 0.55);
+  border-radius: 10px;
+  pointer-events: none;
+  z-index: 949;
+}
+
+#measure-mode-banner {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 960;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #6e4a12 0%, #8a5a17 100%);
+  color: #fff6e0;
+  font-size: 13px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(255, 209, 91, 0.65);
+  pointer-events: none;
+}
+
+#measure-mode-banner .measure-mode-title {
+  font-weight: 800;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+
+#measure-mode-banner .measure-mode-hint {
+  font-size: 11px;
+  color: rgba(255, 246, 224, 0.8);
+}
+
+/* In combat the turn bar owns the top center; sit under it instead. */
+body.measure-in-combat #measure-mode-banner {
+  top: 320px;
+}
+
+#measure-toggle-btn.active {
+  background-color: #33507a;
+  border-color: #223654;
+  color: #fff6e0;
+  box-shadow: inset 0 0 0 1px rgba(255, 209, 91, 0.65), 0 0 8px rgba(255, 193, 7, 0.35);
+}
+
+#measure-panel {
+  width: 168px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  background: rgba(22, 30, 44, 0.92);
+  border: 1px solid #33507a;
+  border-radius: 8px;
+  color: #dbe6f5;
+  font-size: 12px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+#measure-panel .measure-panel-title {
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  font-size: 10px;
+  color: #ffd15b;
+  margin-bottom: 6px;
+}
+
+#measure-panel .measure-shapes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+#measure-panel .measure-shapes button {
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid #3b4a63;
+  background: #22314a;
+  color: #cfd9ea;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+#measure-panel .measure-shapes button:hover {
+  border-color: #ffd15b;
+}
+
+#measure-panel .measure-shapes button.active {
+  background: linear-gradient(135deg, #6e4a12 0%, #8a5a17 100%);
+  border-color: #ffd15b;
+  color: #fff6e0;
+  font-weight: 700;
+}
+
+#measure-panel .measure-size {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 11px;
+}
+
+#measure-panel .measure-size select {
+  margin-left: 4px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: #22314a;
+  color: #dbe6f5;
+  border: 1px solid #3b4a63;
+}
+
+#measure-panel .measure-hint {
+  font-size: 10px;
+  color: #93a3bb;
+  line-height: 1.35;
+  margin-bottom: 6px;
+}
+
+#measure-panel .measure-status {
+  font-size: 11px;
+  font-weight: 600;
+  color: #ffd75a;
+  line-height: 1.35;
+  margin-bottom: 6px;
+  min-height: 1.2em;
+}
+
+#measure-panel .measure-live {
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff3cd;
+  background: rgba(255, 193, 7, 0.12);
+  border: 1px solid rgba(255, 214, 90, 0.4);
+  border-radius: 5px;
+  padding: 3px 6px;
+  margin-bottom: 6px;
+  min-height: 1.2em;
+}
+
+#measure-panel .measure-clear {
+  width: 100%;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid #5a3b3b;
+  background: #3b2222;
+  color: #f2c7c7;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+#measure-panel .measure-clear:hover {
+  border-color: #d08585;
+}

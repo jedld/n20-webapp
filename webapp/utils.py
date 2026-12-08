@@ -1403,10 +1403,25 @@ class GameManagement:
             self._game_loop_task_running = True
             self._game_loop_task_token += 1
             self._game_loop_task_started = time.monotonic()
+            self.emit_server_busy(True, reason='game_loop')
             return self._game_loop_task_token
 
     def _try_begin_game_loop_task(self) -> bool:
         return self._begin_game_loop_task() is not None
+
+    def emit_server_busy(self, busy: bool, reason: str = 'game_loop') -> None:
+        """Broadcast the game-loop task slot state (docs/UI_RESPONSIVENESS.md).
+
+        Clients show their global busy badge while ``busy`` is true — the
+        server owns the world state between the player's POST and the socket
+        updates that follow (AI turns, LLM decisions, scripted battles)."""
+        try:
+            self.socketio.emit('message', {
+                'type': 'server_busy',
+                'message': {'busy': bool(busy), 'reason': reason},
+            })
+        except Exception:
+            self.logger.debug('server_busy broadcast failed', exc_info=True)
 
     def _end_game_loop_task(self, token: int | None = None) -> None:
         with self._game_loop_task_guard:
@@ -1414,7 +1429,10 @@ class GameManagement:
                 # This task was superseded by a revived loop; the newer task
                 # owns the flag now — do not clear it here.
                 return
+            was_running = self._game_loop_task_running
             self._game_loop_task_running = False
+            if was_running:
+                self.emit_server_busy(False, reason='game_loop')
 
     def _revive_stalled_game_loop_task(self) -> int:
         """Steal the task slot from a loop task detected as stalled."""
@@ -1926,18 +1944,33 @@ class GameManagement:
                       and not isinstance(battle.controller_for(current_turn), WebController))
 
             # Incapacitated creatures (banished, stunned, paralyzed, petrified,
-            # ...) use up their turn slot but take no actions and no movement:
-            # skip reset_turn (which would restore action/movement resources and
-            # fire the start_of_turn banner + DM status line) and run no AI,
-            # mirroring Battle.while_active. Emit the same turn_skipped event the
-            # engine loop emits so the combat log and the UI toast still react.
+            # ...) use up their turn slot. SRD 5.2.1 Incapacitated: "You can't
+            # take any action, Bonus Action, or Reaction" — but only Paralyzed /
+            # Petrified / Unconscious / Restrained set "Speed 0" (issue #34 Q5),
+            # so refresh the turn resources (reset_turn grants the movement
+            # budget from the creature's Speed) and zero the action budgets the
+            # condition removes, mirroring Battle.while_active. Emit the same
+            # turn_skipped event the engine loop emits so the combat log and the
+            # UI toast still react.
             if current_turn.incapacitated() and not current_turn.dead():
+                current_turn.reset_turn(battle)
+                _incap_state = battle.entity_state_for(current_turn)
+                if _incap_state is not None:
+                    _incap_state['action'] = 0
+                    _incap_state['bonus_action'] = 0
+                    _incap_state['reaction'] = 0
+                    _incap_state['reaction_spell'] = 0
+                self.emit_current_turn_state()
                 battle.event_manager.received_event({
                     'event': 'turn_skipped',
                     'target': current_turn,
                     'reason': 'incapacitated',
                     'statuses': list(current_turn.statuses),
                 })
+                if not current_turn.dead():
+                    self.ai_loop()
+                    if battle.battle_ends():
+                        break
                 if self._finish_turn(battle):
                     return
                 self._pause_after_ai_turn(battle)
