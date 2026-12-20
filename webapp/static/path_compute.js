@@ -231,6 +231,14 @@
       const bx = x;
       const by = y + dy;
       const passArr = allowSqueeze ? this.costMap.passSqueeze : this.costMap.passNormal;
+      // A server-checked diagonal may pass beside a creature even
+      // when the edge leading into that creature's square is closed.
+      if (
+        this.costMap.snapshot.diagonal_edges_checked &&
+        this.costMap._hasPass(passArr, x, y, dirIndex(dx, dy))
+      ) {
+        return true;
+      }
       const diA = dirIndex(dx, 0);
       const diB = dirIndex(0, dy);
       let adj1 = diA >= 0 && this.costMap._hasPass(passArr, x, y, diA);

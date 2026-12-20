@@ -265,3 +265,31 @@ describe('PathCompute elevation costs (mirror of SnapshotPathCompute)', () => {
     expect(path[path.length - 1]).toEqual([2, 1]);
   });
 });
+
+describe('Diagonal edges in server snapshots', () => {
+  // At (0, 0), east is occupied. Southeast is open and both shoulders
+  // are clear of terrain. The east edge itself must remain blocked.
+  function pathfinder(checked, southeast = true) {
+    return new PathCompute(PathfindingCostMap.fromSnapshot({
+      width: 2, height: 2, feet_per_grid: 5, entity: {},
+      diagonal_edges_checked: checked,
+      pass_normal: [(1 << 4) | (southeast ? 1 << 7 : 0), 0, (1 << 3) | (1 << 6), 1 << 1],
+      pass_squeeze: [0, 0, 0, 0],
+      blocked: [false, true, false, false],
+    }));
+  }
+
+  test('a server-approved diagonal past a creature remains one step', () => {
+    const pc = pathfinder(true);
+    expect(pc.computePath(0, 0, 1, 1)).toEqual([[0, 0], [1, 1]]);
+    expect(pc.computePath(0, 0, 1, 0)).toBeFalsy();
+  });
+
+  test('a wall still requires a detour', () => {
+    expect(pathfinder(true, false).computePath(0, 0, 1, 1)).toEqual([[0, 0], [0, 1], [1, 1]]);
+  });
+
+  test('legacy snapshots still check both side squares', () => {
+    expect(pathfinder(undefined).computePath(0, 0, 1, 1)).toEqual([[0, 0], [0, 1], [1, 1]]);
+  });
+});
