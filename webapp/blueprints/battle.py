@@ -66,6 +66,7 @@ from .helpers.npc_stat_block import lookup_info_entity, render_info_page
 from .helpers.action_utils import (
     action_type_to_class,
     apply_knock_unconscious_opt,
+    attack_from_options,
     resolve_requested_action_type,
     resolve_use_item_name,
 )
@@ -735,11 +736,8 @@ def _entity_target_preview(entity, target_entity, action_info, opts, battle_map,
     return {'valid_target': True}
 
 
-def _attack_action_from_opts(entity, opts, battle):
-    action = AttackAction(get_game_session(), entity, 'attack')
-    action.using = opts.get('using')
-    action.npc_action = opts.get('npc_action', None)
-    action.thrown = opts.get('thrown', False)
+def _attack_action_from_opts(entity, opts, battle, action_type):
+    action = attack_from_options(get_game_session(), entity, action_type, opts)
     if battle and battle.in_legendary_phase(entity):
         action.legendary_action = True
     return action
@@ -846,7 +844,7 @@ def get_target():
     target_entity, target_map, tx, ty = entity_at_stack_position(stack, battle_map, x, y)
 
     if entity and battle and action_info in ['AttackAction', 'LinkedAttackAction']:
-        blind_action = _attack_action_from_opts(entity, opts, battle)
+        blind_action = _attack_action_from_opts(entity, opts, battle, action_info)
         square = _blind_attack_target_square(
             entity, blind_action, battle, battle_map, target_entity, target_map, x, y,
         )
@@ -854,7 +852,7 @@ def get_target():
             return jsonify(**_blind_attack_preview(entity, blind_action, battle, square))
 
     if entity and target_entity and action_info in ['AttackAction', 'LinkedAttackAction']:
-        action = _attack_action_from_opts(entity, opts, battle)
+        action = _attack_action_from_opts(entity, opts, battle, action_info)
         action.target = target_entity
 
         adv_mod, adv_info, attack_mod = action.compute_advantage_info(battle)
@@ -1701,15 +1699,7 @@ def action():
                 return jsonify(action_info)
         elif action_type in ['LinkedAttackAction', 'AttackAction', 'TwoWeaponAttackAction']:
             _t_build = time.perf_counter()
-            if action_type == 'AttackAction':
-                action = AttackAction(get_game_session(), entity, 'attack')
-            else:
-                action = TwoWeaponAttackAction(get_game_session(), entity, 'attack')
-            action.using = opts.get('using')
-            action.npc_action = opts.get('npc_action', None)
-            action.thrown = opts.get('thrown', False)
-            if battle and battle.in_legendary_phase(entity):
-                action.legendary_action = True
+            action = _attack_action_from_opts(entity, opts, battle, action_type)
             _ctx['phase_build_ms'] += (time.perf_counter() - _t_build) * 1000.0
 
             stack = getattr(battle_map, 'map_stack', None)

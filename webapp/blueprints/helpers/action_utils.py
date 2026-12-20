@@ -12,7 +12,7 @@ from natural20.actions.prone_action import ProneAction
 from natural20.actions.spell_action import SpellAction
 from natural20.actions.stand_action import StandAction
 from natural20.actions.mount_action import MountAction, DismountAction, MountCommandAction
-from natural20.actions.attack_action import TwoWeaponAttackAction, LinkedAttackAction
+from natural20.actions.attack_action import AttackAction, TwoWeaponAttackAction, LinkedAttackAction
 from natural20.actions.action_surge_action import ActionSurgeAction
 from natural20.actions.drop_concentration_action import DropConcentrationAction
 from natural20.actions.shove_action import ShoveAction, PushAction
@@ -110,6 +110,24 @@ _ACTION_TYPE_MAP = {
     'CloudsJauntAction': CloudsJauntAction,
     'LargeFormAction': LargeFormAction,
 }
+
+
+def attack_from_options(session, entity, action_type, opts):
+    """Rebuild the attack offered by the action bar for preview or commit."""
+    if action_type == 'LinkedAttackAction':
+        # Spiritual Weapon uses its caster's Bonus Action. It isn't an
+        # off-hand strike and doesn't depend on a prior Light weapon attack.
+        action = LinkedAttackAction(session, entity, 'attack')
+        action.as_bonus_action = True
+    elif action_type == 'TwoWeaponAttackAction':
+        action = TwoWeaponAttackAction(session, entity, 'two_weapon_attack')
+    else:
+        action = AttackAction(session, entity, 'attack')
+        action.stow_after = opts.get('stow_after')
+    action.using = opts.get('using')
+    action.npc_action = opts.get('npc_action')
+    action.thrown = opts.get('thrown', False)
+    return action
 
 
 def apply_knock_unconscious_opt(action, opts):

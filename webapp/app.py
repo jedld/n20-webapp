@@ -30,7 +30,7 @@ from webapp.blueprints.helpers.asset_utils import (
     webapp_static_root,
 )
 from webapp.blueprints.helpers.auth_utils import logged_in, roles_for_username, user_role
-from webapp.blueprints.helpers.action_utils import action_type_to_class, resolve_use_item_name
+from webapp.blueprints.helpers.action_utils import action_type_to_class, attack_from_options, resolve_use_item_name
 from webapp.blueprints.helpers.action_utils import action_type_to_class as resolve_mcp_action_class
 from webapp.blueprints.helpers.campaign_config import load_campaign_config
 from webapp.blueprints.helpers.conversation_wiring import wire_conversation_service
@@ -3888,13 +3888,7 @@ def action():
                 action_info['param'] = build_map['param']
                 return jsonify(action_info)
         elif action_type in ['LinkedAttackAction', 'AttackAction', 'TwoWeaponAttackAction']:
-            if action_type == 'AttackAction':
-                action = AttackAction(game_session, entity, 'attack')
-            else:
-                action = TwoWeaponAttackAction(game_session, entity, 'attack')
-            action.using = opts.get('using')
-            action.npc_action = opts.get('npc_action', None)
-            action.thrown = opts.get('thrown', False)
+            action = attack_from_options(game_session, entity, action_type, opts)
 
             valid_targets = battle_map.valid_targets_for(entity, action, include_objects=True)
             valid_targets = { target.entity_uid: battle_map.entity_or_object_pos(target) for target in valid_targets}
