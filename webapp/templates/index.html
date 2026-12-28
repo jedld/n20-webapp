@@ -23,6 +23,7 @@
     <script src="{{ asset_url('js/local_conversation.js') }}"></script>
     <script src="{{ asset_url('js/chat.js') }}"></script>
     <script src="{{ asset_url('path_compute.js') }}"></script>
+    <script src="{{ asset_url('log_render.js') }}"></script>
     <script src="{{ asset_url('engine.js') }}"></script>
     <script src="{{ asset_url('notebook.js') }}"></script>
     <script src="{{ asset_url('minimap.js') }}"></script>
@@ -1724,7 +1725,8 @@
         </div>
         <div id="console" class="console">
             {% for message in messages %}
-                <p>{{ message }}</p>
+                {% set view = log_entry_view(message) %}
+                <p class="log-line {{ view.cls }}"{% if view.path %} data-log-path="{{ view.path }}"{% endif %}>{% if view.time %}<span class="log-time">{{ view.time }}</span> {% endif %}<span class="log-body">{{ view.body | safe }}</span></p>
             {% endfor %}
         </div>
     </div>

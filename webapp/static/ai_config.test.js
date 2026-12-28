@@ -55,4 +55,37 @@ describe('ai_config panel helpers', () => {
     expect(html).toContain('value="local_agent"');
     expect(html).toContain('<option value="">inherit</option>');
   });
+
+  test('renderLiveStatus shows endpoints, key source and last error', () => {
+    const { Panel } = require('./ai_config');
+    const ctx = {
+      live: {
+        roles: {
+          dm: { label: 'DM narration', profile: 'dm', initialized: true, provider: 'LlamaCppProvider',
+                base_url: 'http://host:8080', model: 'm1', api_key: 'env:STRATA_API_KEY',
+                last_error: { message: '404 Client Error', url: 'http://host:8080/v1/chat/completions', at: 1700000000 } },
+          npc: { label: 'NPC conversation', profile: 'dm', initialized: true, provider: 'LlamaCppProvider',
+                 base_url: 'http://host:8080', model: 'm1', api_key: 'set', note: 'npc slot unset - falls back to dm' },
+          battle: { label: 'Combat decisions', profile: 'battle', initialized: false },
+          strategist: { label: 'Hybrid strategist', profile: 'dm', initialized: true,
+                        provider: 'LlamaCppProvider', base_url: 'http://host:8080', api_key: 'env:X (unset!)' },
+        },
+      },
+      liveTests: { dm: { ok: false, error: 'HTTP 404: not found' } },
+    };
+    const html = Panel.renderLiveStatus.call(ctx);
+    expect(html).toContain('http://host:8080');
+    expect(html).toContain('404 Client Error');
+    expect(html).toContain('npc slot unset');
+    expect(html).toContain('not initialized');
+    expect(html).toContain('env:X (unset!)');
+    expect(html).toContain('probe failed: HTTP 404');
+    expect(html).toContain('ai-live-test');
+  });
+
+  test('renderLiveStatus placeholder while loading', () => {
+    const { Panel } = require('./ai_config');
+    const html = Panel.renderLiveStatus.call({ live: null });
+    expect(html).toContain('loading');
+  });
 });

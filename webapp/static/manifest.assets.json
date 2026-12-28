@@ -40,11 +40,11 @@
     "styles.css": "styles.min.css"
   },
   "versions": {
-    "ai_config.min.js": "aca1d50a38",
+    "ai_config.min.js": "4c13ecc133",
     "battle_scripts.min.js": "7da62e466a",
     "combat-log.min.js": "a8e282849c",
     "dm_notes.min.js": "a9c23e4e5d",
-    "edit_mode.min.js": "b090b7d8bc",
+    "edit_mode.min.js": "5b665b3b00",
     "edit_properties.min.js": "9567e2667f",
     "effects.min.js": "6b152b276a",
     "engine.min.js": "99b845ce26",
@@ -56,12 +56,12 @@
     "measure_tool.min.js": "0a18b9a091",
     "minimap.min.js": "fc85194e06",
     "notebook.min.js": "e18ad44c7e",
-    "path_compute.min.js": "31231d5843",
+    "path_compute.min.js": "eff66a6dd9",
     "perf.min.js": "7305880b63",
     "sfx.min.js": "34f772af3c",
     "sheet.min.js": "ee44a3ab8e",
-    "spell_effects.min.js": "97304bc45d",
-    "status_effects.min.js": "91bc7c59c9",
+    "spell_effects.min.js": "7df0dc47d7",
+    "status_effects.min.js": "a141cdd161",
     "teleport_destinations.min.js": "1562fc043e",
     "turn_order_minimize.min.js": "a2478eeb66",
     "utils.min.js": "ae8554f649",
@@ -79,6 +79,6 @@
     "sheet.min.css": "e203710971",
     "styles.min.css": "c941da91fc"
   },
-  "generatedAt": "2026-12-08T12:26:13.674Z",
-  "buildVersion": "9dbbf34c710d"
+  "generatedAt": "2026-12-28T12:11:34.104Z",
+  "buildVersion": "a41947349ef7"
 }

@@ -87,7 +87,9 @@
   {% for row in layer %}
     <div style="display: flex;">
       {% for tile in row %}
-        {% if not tile.get('under_overlay') %}
+        {% if tile.get('_markup') %}
+        {{ tile['_markup'] }}
+        {% elif not tile.get('under_overlay') %}
         <div class="tile{% if tile.get('detect_magic_sense') %} detect-magic-sense{% endif %}{% if tile.get('peek_through') %} map-stack-tile peek-through{% endif %}{% if highlight_doors and tile.get('door') and tile['line_of_sight'] %} tile-door-highlight{% endif %}"
              data-light="{{ tile['light'] }}"
              data-tooltip="{{ tile.get('terrain_tooltip', '')|safe }}"

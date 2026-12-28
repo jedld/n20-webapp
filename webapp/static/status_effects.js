@@ -371,6 +371,7 @@
     zephyr_strike: '200, 240, 255',
     disguise_self: '230, 190, 255',
     hunters_mark: '200, 60, 60',
+    see_invisibility: '180, 220, 255',
   };
   Object.keys(EFFECT_TINT).forEach((k) => { if (!EFFECT_CLASS[k]) EFFECT_CLASS[k] = 'pe-tint'; });
 

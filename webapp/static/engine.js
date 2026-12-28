@@ -153,6 +153,29 @@ function clearUnseenTargetSquares() {
   $('.tile.unseen-target-candidate').removeClass('unseen-target-candidate');
 }
 
+/*
+ * Combat-log movement-path hover highlight.
+ * window.N20LogRender delegates mouseenter/mouseleave on log lines carrying
+ * a `data-log-path` attribute (the consolidated squares from the move event)
+ * here. Squares hidden by fog of war are skipped, so hovering a log line only
+ * lights up what the current viewer can actually see.
+ */
+window.N20LogHighlight = {
+  highlight(squares) {
+    this.clear();
+    (squares || []).forEach((square) => {
+      if (!Array.isArray(square) || square.length < 2) return;
+      const $tile = $(`.tile[data-coords-x="${square[0]}"][data-coords-y="${square[1]}"]`);
+      if (!$tile.length) return;
+      if ($tile.find('.fog-of-war').length) return; // not visible to this viewer
+      $tile.addClass('log-path-highlight');
+    });
+  },
+  clear() {
+    $('.tile.log-path-highlight').removeClass('log-path-highlight');
+  },
+};
+
 function cacheTargetValidation(cacheKey, validation) {
   valid_target_cache[cacheKey] = validation;
 }
@@ -3325,10 +3348,18 @@ class EventQueue {
           resolve();
           break;
         case "console":
-          $("#console-container #console").append(`<p>${data.message}</p>`);
-          $("#console-container").scrollTop(
-            $("#console-container")[0].scrollHeight,
-          );
+          if (window.N20LogRender) {
+            window.N20LogRender.appendEntry(
+              "#console-container #console",
+              data,
+              "#console-container",
+            );
+          } else {
+            $("#console-container #console").append(`<p>${data.message}</p>`);
+            $("#console-container").scrollTop(
+              $("#console-container")[0].scrollHeight,
+            );
+          }
           resolve();
           break;
         case "track":
@@ -6175,6 +6206,12 @@ const DMSoundManager = {
 
 $(document).ready(function () {
   DMSoundManager.init();
+  // Enrich the server-rendered combat-log history (colors + hover hooks).
+  if (window.N20LogRender) {
+    try {
+      window.N20LogRender.enhance('#console-container #console');
+    } catch (e) { /* non-VTT pages */ }
+  }
 });
 
 // Plays a background sound (stopping any previous one).

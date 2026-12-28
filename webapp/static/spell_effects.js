@@ -4368,6 +4368,8 @@
     });
   }
   register('invisibility', function(payload){ return playInvisibilityCast(payload, [200, 230, 255]); });
+  register('see_invisibility', function(payload){ return playInvisibilityCast(payload, [180, 220, 255]); });
+  register('see invisibility', function(payload){ return play('see_invisibility', payload); });
   register('greater_invisibility', function(payload){ return playInvisibilityCast(payload, [230, 240, 255]); });
   register('greater invisibility', function(payload){ return play('greater_invisibility', payload); });
 

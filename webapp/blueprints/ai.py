@@ -459,6 +459,38 @@ def ai_config_reload():
     return _ai_config_response({'applied': applied})
 
 
+@ai_bp.route('/ai/status', methods=['GET'], endpoint='ai_status')
+def ai_status():
+    """Live per-role LLM endpoints (dm/npc/battle/strategist): URL, model,
+    masked key source, timeouts and the last recorded call error."""
+    denied = _dm_required()
+    if denied:
+        return denied
+    try:
+        payload = ai_config.live_status(get_llm_handler())
+        payload['success'] = True
+        return jsonify(payload)
+    except Exception as e:
+        logger = get_logger()
+        logger.error(f"Error getting AI live status: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@ai_bp.route('/ai/status/test', methods=['POST'], endpoint='ai_status_test')
+def ai_status_test():
+    """Probe the endpoint behind every live role slot (model lists only)."""
+    denied = _dm_required()
+    if denied:
+        return denied
+    try:
+        results = ai_config.test_live_providers(get_llm_handler())
+        return jsonify({'success': True, 'results': results})
+    except Exception as e:
+        logger = get_logger()
+        logger.error(f"Error testing AI endpoints: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
 @ai_bp.route('/ai/entity-details', methods=['GET'], endpoint='ai_get_entity_details')
 def ai_get_entity_details():
     """Get detailed information about a specific entity for RAG."""

@@ -1710,13 +1710,15 @@ def register(registry: ToolRegistry) -> None:
         name='dm.ai_config',
         description='AI settings (.ai.yaml): providers, combat controllers, NPC conversation/task AI. '
                     'op: get | save (replace a whole layer with `config`) | set_npc (per-NPC override '
-                    'keyed by entity_uid or npc type; omit `settings` to clear) | reload. '
-                    'scope: campaign (default) | webapp. API keys are masked on read.',
+                    'keyed by entity_uid or npc type; omit `settings` to clear) | reload | '
+                    'status (live per-role LLM endpoints: dm/npc/battle/strategist with base_url, '
+                    'model, masked key source and last call error) | test (probe the live role '
+                    'endpoints now). scope: campaign (default) | webapp. API keys are masked on read.',
         input_schema={
             'type': 'object',
             'required': ['op'],
             'properties': {
-                'op': {'type': 'string', 'enum': ['get', 'save', 'set_npc', 'reload']},
+                'op': {'type': 'string', 'enum': ['get', 'save', 'set_npc', 'reload', 'status', 'test']},
                 'scope': {'type': 'string', 'enum': ['campaign', 'webapp']},
                 'config': {'type': 'object'},
                 'key': {'type': 'string'},
@@ -1740,6 +1742,11 @@ def register(registry: ToolRegistry) -> None:
         scope = scope or 'campaign'
         handler = get_llm_handler()
         game = context.current_game
+        if op == 'status':
+            return {'success': True, **ai_cfg.live_status(handler)}
+        if op == 'test':
+            context.log_dm('DM AI live endpoint test')
+            return {'success': True, 'results': ai_cfg.test_live_providers(handler)}
         active = ai_cfg.get_ai_config()
         if active is None:
             raise tool_error('AI configuration is not initialized')
@@ -1754,7 +1761,7 @@ def register(registry: ToolRegistry) -> None:
                 active.reload()
                 ai_cfg.reapply(handler, game)
             else:
-                raise tool_error('op must be one of: get, save, set_npc, reload')
+                raise tool_error('op must be one of: get, save, set_npc, reload, status, test')
         except ValueError as exc:
             raise tool_error(str(exc))
         if op != 'get':

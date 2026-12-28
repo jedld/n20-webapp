@@ -720,6 +720,36 @@ describe('engine.js basic behavior', () => {
     global.$ = orig$;
   });
 
+  test('EventQueue console event delegates to N20LogRender when present', async () => {
+    const q = new Engine.EventQueue();
+    const calls = [];
+    global.window.N20LogRender = {
+      appendEntry: (container, data, scroll) => calls.push({ container, data, scroll }),
+    };
+
+    const data = {
+      type: 'console',
+      message: '2026:01:01.10:00:00: Goblin died.',
+      html: '<span class="log-ent" data-uid="g1">Goblin</span> died.',
+      timestamp: '2026:01:01.10:00:00',
+      line_class: 'log-death',
+      rich: { kind: 'died' },
+    };
+    q.enqueue(data);
+
+    await new Promise((resolve) => {
+      const poll = () => { if (!q.processing && q.queue.length === 0) return resolve(); setTimeout(poll, 5); };
+      setTimeout(poll, 5);
+    });
+
+    expect(calls.length).toBe(1);
+    expect(calls[0].container).toBe('#console-container #console');
+    expect(calls[0].data).toBe(data);
+    expect(calls[0].scroll).toBe('#console-container');
+
+    delete global.window.N20LogRender;
+  });
+
   test('EventQueue map event updates image, containers, canvas, and refreshes tiles', async () => {
     const q = new Engine.EventQueue();
 

@@ -19,6 +19,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Optional, Tuple
 
@@ -1144,6 +1145,177 @@ def test_profile(handler, profile: Dict[str, Any], *, name: Optional[str] = None
     if isinstance(models, (list, tuple)):
         result['available_models'] = list(models)[:50]
     return result
+
+
+# ---------------------------------------------------------------------------
+# Live endpoint status (DM Console > AI Settings > Live endpoints)
+#
+# Which provider instance each role slot is *actually* running right now —
+# endpoint URL, model, masked key source and the last recorded call error —
+# so a DM can debug "Error communicating with llama.cpp" without grepping the
+# server console.
+# ---------------------------------------------------------------------------
+
+#: (role, display label) shown in the DM Console Live endpoints table.
+LIVE_ROLES = (
+    ('dm', 'DM narration'),
+    ('npc', 'NPC conversation'),
+    ('battle', 'Combat decisions'),
+    ('strategist', 'Hybrid strategist'),
+)
+
+
+def _live_role_providers(handler) -> Dict[str, Any]:
+    """Provider instance behind each role slot (mirrors the runtime resolvers)."""
+    if handler is None:
+        return {}
+    dm = getattr(handler, 'current_provider', None)
+    npc = getattr(handler, 'npc_provider', None)
+    battle_fn = getattr(handler, 'battle_llm_provider', None)
+    battle = battle_fn() if callable(battle_fn) else getattr(handler, 'current_provider', None)
+    try:
+        strategist = strategist_llm_provider_for(handler, None)
+    except Exception:
+        strategist = None
+    return {'dm': dm, 'npc': npc or dm, 'battle': battle, 'strategist': strategist}
+
+
+def _api_key_source(profile: Optional[Dict[str, Any]], provider) -> str:
+    """Where a role's API key comes from, without ever exposing the value."""
+    env_var = (profile or {}).get('api_key_env')
+    if env_var:
+        return f'env:{env_var}' if os.environ.get(env_var) else f'env:{env_var} (unset!)'
+    if getattr(provider, 'api_key', None):
+        return 'set'
+    if type(provider).__name__ in ('OpenAIProvider', 'AnthropicProvider'):
+        return 'none'
+    return 'default'
+
+
+def live_status(handler) -> Dict[str, Any]:
+    """Per-role live provider endpoints (no network calls, secrets masked)."""
+    config = get_ai_config()
+    providers = _live_role_providers(handler)
+    roles: Dict[str, Any] = {}
+    for role, label in LIVE_ROLES:
+        provider = providers.get(role)
+        profile_name: Optional[str] = role
+        note = None
+        if role == 'npc':
+            if getattr(handler, 'npc_provider', None) is None:
+                profile_name, note = 'dm', 'npc slot unset - falls back to dm'
+        elif role == 'battle':
+            profile_name = (config.get('combat.llm_provider') if config else None) or 'battle'
+            if getattr(handler, 'battle_provider', None) is None:
+                profile_name = profile_name if profile_name != 'battle' else 'dm'
+                note = 'battle slot unset - falls back to combat default / dm'
+        elif role == 'strategist':
+            configured = config.get('combat.strategist_provider') if config else None
+            profile_name = configured or 'dm'
+            if not configured:
+                note = 'combat.strategist_provider unset - falls back to dm'
+        profile = config.profile(profile_name) if (config is not None and profile_name) else None
+        entry: Dict[str, Any] = {
+            'label': label,
+            'profile': profile_name,
+            'initialized': provider is not None,
+            'provider': type(provider).__name__ if provider is not None else None,
+            'base_url': getattr(provider, 'base_url', None),
+            'model': getattr(provider, 'current_model', None) or getattr(provider, 'model', None),
+            'timeout_s': getattr(provider, 'request_timeout', None),
+            'api_key': _api_key_source(profile, provider) if provider is not None else None,
+        }
+        context_window = getattr(provider, 'context_window', None)
+        if context_window:
+            entry['context_window'] = context_window
+        last_error = getattr(provider, 'last_error', None)
+        if isinstance(last_error, dict):
+            entry['last_error'] = dict(last_error)
+        if note:
+            entry['note'] = note
+        roles[role] = entry
+    return {'roles': roles, 'checked_at': time.time()}
+
+
+def _extract_probe_models(data: Any) -> list:
+    if not isinstance(data, dict):
+        return []
+    models = []
+    for item in (data.get('data') or data.get('models') or []):
+        model_id = (item.get('id') or item.get('name') or item.get('model')
+                    if isinstance(item, dict) else item)
+        if model_id:
+            models.append(str(model_id))
+    return models[:20]
+
+
+def test_live_endpoint(provider) -> Dict[str, Any]:
+    """Probe a live provider instance's endpoint (model list only, no chat)."""
+    result: Dict[str, Any] = {'ok': False, 'url': None, 'error': None, 'models': []}
+    if provider is None:
+        result['error'] = 'provider not initialized'
+        return result
+    import requests
+
+    name = type(provider).__name__
+    try:
+        timeout = min(int(getattr(provider, 'request_timeout', None) or 10), 15)
+    except (TypeError, ValueError):
+        timeout = 10
+    try:
+        if name == 'MockProvider':
+            result.update({'ok': True, 'url': 'mock://', 'elapsed_ms': 0})
+            return result
+        if name in ('LlamaCppProvider', 'JevProvider'):
+            url = f"{getattr(provider, 'base_url', '').rstrip('/')}/v1/models"
+            headers = {'Authorization': f"Bearer {getattr(provider, 'api_key', None) or 'llama-cpp'}"}
+        elif name == 'OllamaProvider':
+            url = f"{getattr(provider, 'base_url', '').rstrip('/')}/api/tags"
+            headers = {}
+        elif name == 'OpenAIProvider':
+            url = 'https://api.openai.com/v1/models'
+            headers = {'Authorization': f"Bearer {getattr(provider, 'api_key', None) or ''}"}
+        elif name == 'AnthropicProvider':
+            url = 'https://api.anthropic.com/v1/models'
+            headers = {'x-api-key': getattr(provider, 'api_key', None) or '',
+                       'anthropic-version': '2023-06-01'}
+        else:
+            result['error'] = f'no endpoint probe for {name}'
+            return result
+        result['url'] = url
+        started = time.monotonic()
+        response = requests.get(url, headers=headers, timeout=timeout)
+        result['elapsed_ms'] = round((time.monotonic() - started) * 1000.0, 1)
+        if response.status_code < 400:
+            result['ok'] = True
+            try:
+                result['models'] = _extract_probe_models(response.json())
+            except Exception:
+                pass
+        else:
+            body = (response.text or '').strip()
+            result['error'] = f"HTTP {response.status_code}" + (f": {body[:200]}" if body else '')
+    except Exception as exc:
+        result['error'] = str(exc)[:300]
+    return result
+
+
+def test_live_providers(handler) -> Dict[str, Any]:
+    """Probe the endpoint behind every live role slot (shared instances probed once)."""
+    providers = _live_role_providers(handler)
+    cache: Dict[int, Dict[str, Any]] = {}
+    out: Dict[str, Any] = {}
+    for role, _label in LIVE_ROLES:
+        provider = providers.get(role)
+        key = id(provider) if provider is not None else None
+        if key is not None and key in cache:
+            out[role] = dict(cache[key], shared=True)
+        else:
+            result = test_live_endpoint(provider)
+            if key is not None:
+                cache[key] = result
+            out[role] = dict(result)
+    return out
 
 
 def changed_provider_roles(before: Dict[str, Any], after: Dict[str, Any]) -> list:

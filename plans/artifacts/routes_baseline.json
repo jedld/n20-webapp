@@ -626,6 +626,23 @@
     "rule": "/ai/set-model"
   },
   {
+    "endpoint": "ai.ai_status",
+    "methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "rule": "/ai/status"
+  },
+  {
+    "endpoint": "ai.ai_status_test",
+    "methods": [
+      "OPTIONS",
+      "POST"
+    ],
+    "rule": "/ai/status/test"
+  },
+  {
     "endpoint": "ai.ai_get_terrain_info",
     "methods": [
       "GET",

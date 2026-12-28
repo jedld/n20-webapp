@@ -139,7 +139,40 @@ from natural20.utils.conversation import audible_entities
 from typing import Optional, Dict, Any
 from natural20.session import Session
 from natural20.campaign_log_db import CampaignLogDB
+from natural20.utils import log_markup
 from webapp.game_management_components import GameControllerRegistry, GameEntityRegistry, ShortTermGoalManager
+
+# Combat-log line CSS classes (see docs/COMBAT_LOG_MARKUP.md). The client
+# uses these to color sections of the log (damage, healing, deaths, crits).
+_LOG_LINE_CLASSES = {
+    'attacked': 'log-attack',
+    'miss': 'log-attack',
+    'blind_miss': 'log-attack',
+    'mirror_image_duplicate': 'log-attack',
+    'damage': 'log-damage',
+    'spell_damage': 'log-spell',
+    'spell_buf': 'log-spell',
+    'spell_heal': 'log-heal',
+    'use_item': 'log-item',
+    'died': 'log-death',
+    'unconscious': 'log-death',
+    'death_save': 'log-death',
+    'death_fail': 'log-death',
+    'move': 'log-move',
+    'conversation': 'log-chat',
+    'initiative': 'log-initiative',
+    'start_of_combat': 'log-section',
+    'turn_status': 'log-dm-status',
+    'concentration_check': 'log-save',
+    'save_success': 'log-save',
+    'save_fail': 'log-save',
+    'hide': 'log-check',
+    'ability_check': 'log-check',
+    'shove': 'log-check',
+    'first_aid': 'log-heal',
+    'counterspell': 'log-spell',
+    'silvery_barbs_reroll': 'log-spell',
+}
 
 class SocketIOOutputLogger:
     """
@@ -216,7 +249,9 @@ class SocketIOOutputLogger:
     def log(self, event_msg, event=None, visibility=None):
         # add time to the message
         current_time_str = time.strftime("%Y:%m:%d.%H:%M:%S", time.localtime())
-        rendered_message = f"{current_time_str}: {event_msg}"
+        event_msg = str(event_msg)
+        plain_message = log_markup.strip(event_msg)
+        rendered_message = f"{current_time_str}: {plain_message}"
         effective_event = event if event is not None else self._event_context
 
         entry = {
@@ -224,10 +259,91 @@ class SocketIOOutputLogger:
             'message': rendered_message,
             'visibility': self._snapshot_visibility(event=effective_event, visibility=visibility),
         }
+        # Rich rendering sidecars (see docs/COMBAT_LOG_MARKUP.md): server-side
+        # HTML-escaped markup for entity names / dice rolls / spell names, a
+        # structured payload (movement path squares, crit flags) and a line
+        # CSS class. All optional — clients fall back to 'message'.
+        try:
+            entry['html'] = log_markup.to_html(event_msg)
+        except Exception:
+            entry['html'] = None
+        rich = self._rich_sidecar(effective_event)
+        if rich:
+            entry['rich'] = rich
+        line_class = self._line_class(effective_event, plain_message)
+        if line_class:
+            entry['line_class'] = line_class
 
         self.logging_queue.append(entry)
         self._persist_combat_entry(entry)
         self._emit_entry(entry)
+
+    @staticmethod
+    def _rich_sidecar(event):
+        """Structured data a client needs to render the line beyond the text
+        (currently: the consolidated movement path for hover-highlighting)."""
+        if not isinstance(event, dict):
+            return None
+        rich = {}
+        name = event.get('event')
+        if name:
+            rich['kind'] = name
+        if name == 'move':
+            squares = []
+            for point in (event.get('position') or []):
+                try:
+                    squares.append([int(point[0]), int(point[1])])
+                except (TypeError, IndexError, ValueError):
+                    continue
+            if squares:
+                try:
+                    feet = int(round((event.get('move_cost') or 0)
+                                     * (event.get('feet_per_grid') or 5)))
+                except (TypeError, ValueError):
+                    feet = None
+                rich['path'] = {
+                    'squares': squares,
+                    'feet': feet,
+                    'map': event.get('map'),
+                }
+        return rich or None
+
+    @staticmethod
+    def _line_class(event, plain_message):
+        """CSS class hint for the whole log line (crit coloring, sections...)."""
+        name = None
+        if isinstance(event, dict):
+            name = event.get('event')
+        classes = []
+        classes.append(_LOG_LINE_CLASSES.get(name or '', ''))
+        if name == 'attacked':
+            crit = False
+            if isinstance(event, dict):
+                crit = bool(event.get('critical'))
+            if not crit and isinstance(plain_message, str) and 'critical hit' in plain_message:
+                crit = True
+            if crit:
+                classes.append('log-crit-hit')
+        elif name in ('miss', 'blind_miss') and isinstance(event, dict):
+            attack_roll = event.get('attack_roll')
+            try:
+                if attack_roll is not None and attack_roll.nat_1():
+                    classes.append('log-crit-fail')
+            except Exception:
+                pass
+        if not any(classes) and isinstance(plain_message, str):
+            if ' died' in plain_message or 'died instantly' in plain_message:
+                classes.append('log-death')
+            elif 'unconscious' in plain_message:
+                classes.append('log-death')
+        return ' '.join(c for c in classes if c)
+
+    def _console_payload(self, entry):
+        payload = {'type': 'console', 'message': entry['message']}
+        for key in ('html', 'timestamp', 'rich', 'line_class'):
+            if entry.get(key) is not None:
+                payload[key] = entry[key]
+        return payload
 
     def _persist_combat_entry(self, entry):
         getter = self._campaign_log_db_getter
@@ -237,11 +353,19 @@ class SocketIOOutputLogger:
             db = getter()
             if db is None:
                 return
+            metadata = {}
+            if entry.get('html'):
+                metadata['html'] = entry['html']
+            if entry.get('rich'):
+                metadata['rich'] = entry['rich']
+            if entry.get('line_class'):
+                metadata['line_class'] = entry['line_class']
             db.append(
                 'combat',
                 entry.get('message', ''),
                 created_at=entry.get('timestamp'),
                 visibility=entry.get('visibility'),
+                metadata=metadata or None,
             )
         except Exception:
             pass
@@ -249,7 +373,7 @@ class SocketIOOutputLogger:
     def _emit_entry(self, entry):
         game = self._current_game()
         if not game or not getattr(game, 'username_to_sid', None):
-            self.socketio.emit('message', {'type': 'console', 'message': entry['message']})
+            self.socketio.emit('message', self._console_payload(entry))
             return
 
         emitted = False
@@ -259,11 +383,12 @@ class SocketIOOutputLogger:
             if not self._entry_visible_to_user(entry, username=username):
                 continue
             emitted = True
+            payload = self._console_payload(entry)
             for sid in sids:
-                self.socketio.emit('message', {'type': 'console', 'message': entry['message']}, to=sid)
+                self.socketio.emit('message', payload, to=sid)
 
         if not emitted and entry['visibility'].get('public'):
-            self.socketio.emit('message', {'type': 'console', 'message': entry['message']})
+            self.socketio.emit('message', self._console_payload(entry))
 
     def _snapshot_visibility(self, event=None, visibility=None):
         if visibility is None and event is None:

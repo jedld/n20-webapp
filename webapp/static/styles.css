@@ -1953,6 +1953,107 @@ button.vtt-menu-item:focus {
   padding-top: 30px;
 }
 
+/* ===== Combat-log rich rendering (docs/COMBAT_LOG_MARKUP.md) =====
+   Entries are rendered by static/log_render.js from the server-side
+   log_markup HTML (entity names, dice rolls, spell names). */
+.console {
+  background-color: #101216;
+  color: #e8e8e8;
+  font-size: 13px;
+}
+#console-container #console {
+  /* keep the VTT panel black as before */
+  background-color: transparent;
+}
+.console .log-line {
+  margin: 2px 8px;
+  padding: 1px 2px;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+}
+.console .log-time {
+  color: #7d848e;
+  font-size: 0.85em;
+  font-variant-numeric: tabular-nums;
+  margin-right: 4px;
+  user-select: none;
+}
+.console .log-ent {
+  font-weight: 600;
+}
+.console .log-roll {
+  cursor: help;
+  border-bottom: 1px dotted rgba(232, 232, 232, 0.45);
+  font-variant-numeric: tabular-nums;
+}
+.console .log-spell {
+  cursor: help;
+  color: #b39ddb;
+  font-style: italic;
+  border-bottom: 1px dotted rgba(179, 157, 219, 0.55);
+}
+/* Line categories */
+.console .log-damage .log-body { color: #ef9a9a; }
+.console .log-heal .log-body { color: #a5d6a7; }
+.console .log-death { color: #ef5350; font-weight: 600; }
+.console .log-move { opacity: 0.72; }
+.console .log-section { font-weight: 700; border-top: 1px solid #3a4150; margin-top: 6px; padding-top: 4px; }
+.console .log-dm-status,
+.console .log-initiative { color: #9fa8b3; }
+.console .log-chat .log-body { color: #ffe9a8; }
+/* Critical successes / failures color the whole line + its dice roll */
+.console .log-crit-hit { color: #ffd54f; }
+.console .log-crit-hit .log-roll {
+  color: #ffd54f;
+  font-weight: 700;
+  border-bottom-color: rgba(255, 213, 79, 0.65);
+}
+.console .log-crit-fail { color: #ff6e54; }
+.console .log-crit-fail .log-roll {
+  color: #ff6e54;
+  font-weight: 700;
+}
+/* Log lines that carry a movement path invite hovering */
+.console .log-has-path { cursor: default; }
+.console .log-has-path:hover { background: rgba(120, 200, 255, 0.08); }
+/* Map squares highlighted while hovering a move line (engine.js
+   window.N20LogHighlight; only applied to tiles visible to this viewer) */
+.tile.log-path-highlight {
+  box-shadow: inset 0 0 0 2px rgba(120, 200, 255, 0.9),
+              inset 0 0 14px rgba(120, 200, 255, 0.35);
+  background-color: rgba(120, 200, 255, 0.18);
+}
+/* Shared hover tooltip for dice composition / spell descriptions */
+#log-tooltip {
+  position: fixed;
+  z-index: 4000;
+  max-width: 320px;
+  background: #1c1f26;
+  color: #e8e8e8;
+  border: 1px solid #4a5262;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+#log-tooltip .lt-expr {
+  font-family: 'Consolas', 'Menlo', monospace;
+  color: #cfd6e0;
+}
+#log-tooltip .lt-total { font-weight: 700; }
+#log-tooltip .lt-dc { color: #9fa8b3; }
+#log-tooltip .lt-crit { color: #ffd54f; font-weight: 700; }
+#log-tooltip .lt-fumble { color: #ff6e54; font-weight: 700; }
+#log-tooltip .lt-hit,
+#log-tooltip .lt-pass { color: #81c784; }
+#log-tooltip .lt-miss,
+#log-tooltip .lt-fail { color: #e57373; }
+#log-tooltip .lt-spell { font-weight: 700; font-style: italic; color: #b39ddb; }
+#log-tooltip .lt-desc { color: #c8cdd6; white-space: normal; }
+#log-tooltip .lt-desc-missing { color: #7d848e; font-style: italic; }
+
 .add-to-turn-order, .add-to-target {
   position: absolute;
   width: 40px;

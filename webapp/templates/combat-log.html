@@ -9,6 +9,7 @@
     <script src="/libs/jquery/jquery-3.2.1.min.js"></script>
     <script src="/libs/socket.io/socket.io.min.js"></script>
     <script src="/libs/bootstrap/3.3.7/js/bootstrap.min.js"></script>
+    <script src="{{ asset_url('log_render.js') }}"></script>
     <script src="/combat-log.js"></script>
 </head>
 <body data-username="{{ username }}" data-role="{{ role }}">
@@ -26,10 +27,14 @@
             function fetchCombatLog() {
                 // Fetch combat log messages from the server
                 $.get('/api/combat-log', function(data) {
-                    $('#console').empty();
-                    data.combat_log.forEach(function(item) {
-                        $('#console').append('<p>' + item.message + '</p>');
-                    });
+                    if (window.N20LogRender) {
+                        N20LogRender.renderList('#console', data.combat_log);
+                    } else {
+                        $('#console').empty();
+                        data.combat_log.forEach(function(item) {
+                            $('#console').append('<p>' + item.message + '</p>');
+                        });
+                    }
                 });
             }
 

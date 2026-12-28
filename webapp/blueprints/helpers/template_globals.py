@@ -154,6 +154,50 @@ def visible_log_messages_for_username(username, roles=None):
     return get_output_logger().get_all_logs(username=username, roles=roles)
 
 
+def visible_log_entries_for_username(username, roles=None):
+    """Rich combat-log entries (dicts) visible to ``username``.
+
+    Each entry carries ``timestamp`` / ``message`` / optional ``html`` /
+    ``rich`` / ``line_class`` (see docs/COMBAT_LOG_MARKUP.md).
+    """
+    if roles is None:
+        roles = roles_for_username(username)
+    return get_output_logger().get_visible_entries(username=username, roles=roles)
+
+
+def log_entry_view(entry):
+    """Template view of one combat-log entry: ``{'time','body','cls'}``.
+
+    ``body`` is HTML — server-escaped by ``natural20.utils.log_markup`` (or
+    escaped here for legacy entries), so templates render it with ``| safe``.
+    """
+    import html as _html_escape
+    import json as _json
+
+    if not isinstance(entry, dict):
+        entry = {'message': str(entry)}
+    timestamp = entry.get('timestamp') or ''
+    time_part = timestamp.split('.', 1)[1] if '.' in timestamp else timestamp
+    body = entry.get('html')
+    if body is None:
+        body = _html_escape.escape(entry.get('message', ''))
+    path_json = ''
+    rich = entry.get('rich')
+    if isinstance(rich, dict) and isinstance(rich.get('path'), dict):
+        squares = rich['path'].get('squares')
+        if isinstance(squares, list) and squares:
+            try:
+                path_json = _json.dumps(squares, separators=(',', ':'))
+            except (TypeError, ValueError):
+                path_json = ''
+    return {
+        'time': time_part,
+        'body': body,
+        'cls': entry.get('line_class') or '',
+        'path': path_json,
+    }
+
+
 def entity_owners(entity):
     """Return usernames that control ``entity``."""
     from natural20.entity import Entity
@@ -488,6 +532,7 @@ def register_template_globals(flask_app):
     flask_app.add_template_global(process_action_hash, name='process_action_hash')
     flask_app.add_template_global(reaction_template_for, name='reaction_template_for')
     flask_app.add_template_global(ai_agent_options, name='ai_agent_options')
+    flask_app.add_template_global(log_entry_view, name='log_entry_view')
 
     from webapp.blueprints.helpers.campaign_config import character_description_suppressed_for, highlight_doors_enabled
 

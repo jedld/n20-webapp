@@ -92,6 +92,8 @@
     scope: 'campaign',
     draft: {},
     dirty: false,
+    live: null,
+    liveTests: null,
     $root: null,
 
     init($root) {
@@ -107,12 +109,25 @@
         .fail((xhr) => this.showError(xhr));
     },
 
+    loadLive() {
+      $.ajax({ url: '/ai/status', method: 'GET', dataType: 'json' })
+        .done((data) => {
+          this.live = data;
+          this.liveTests = null;
+          if (this.$root && this.$root.find('.ai-live-status').length) {
+            this.$root.find('.ai-live-status').replaceWith(this.renderLiveStatus());
+          }
+        })
+        .fail(() => {});
+    },
+
     receive(data) {
       this.state = data;
       if (!data.paths || !data.paths.campaign) this.scope = 'webapp';
       this.draft = JSON.parse(JSON.stringify((data.layers || {})[this.scope] || {}));
       this.dirty = false;
       this.render();
+      this.loadLive();
     },
 
     showError(xhr) {
@@ -287,11 +302,70 @@
         </div>`;
     },
 
+    renderLiveStatus() {
+      const live = this.live;
+      if (!live || !live.roles) {
+        return `<div class="panel panel-default ai-live-status"><div class="panel-body">
+          <strong>Live endpoints</strong> <span class="text-muted">loading…</span></div></div>`;
+      }
+      const rows = [['dm', 'DM narration'], ['npc', 'NPC conversation'],
+                    ['battle', 'Combat decisions'], ['strategist', 'Hybrid strategist']].map(([role]) => {
+        const r = live.roles[role] || {};
+        const test = (this.liveTests || {})[role];
+        let status = r.initialized
+          ? '<span class="label label-success">live</span>'
+          : '<span class="label label-default">not initialized</span>';
+        if (r.note) status += `<div class="small text-muted">${escapeHtml(r.note)}</div>`;
+        if (r.last_error) {
+          const when = r.last_error.at ? new Date(r.last_error.at * 1000).toLocaleString() : '';
+          status += `<div class="small text-danger" title="${escapeHtml(when)}">last error: ${escapeHtml(r.last_error.message || '')}</div>`;
+        }
+        if (test) {
+          status += test.ok
+            ? `<div class="small text-success">probe OK${test.elapsed_ms != null ? ` (${Math.round(test.elapsed_ms)} ms)` : ''}${test.shared ? ' - shared instance' : ''}</div>`
+            : `<div class="small text-danger">probe failed: ${escapeHtml(test.error || '')}</div>`;
+          if (test.ok && (test.models || []).length) {
+            status += `<div class="small text-muted">Models: ${escapeHtml(test.models.slice(0, 6).join(', '))}</div>`;
+          }
+        }
+        const key = r.api_key || '';
+        const keyHtml = /unset!/.test(key)
+          ? `<span class="text-danger">${escapeHtml(key)}</span>` : escapeHtml(key);
+        return `<tr>
+          <td><strong>${escapeHtml(r.label || role)}</strong>
+              <div class="small text-muted">profile: ${escapeHtml(r.profile || '—')}</div></td>
+          <td>${escapeHtml(r.provider || '—')}</td>
+          <td><code>${escapeHtml(r.base_url || '—')}</code></td>
+          <td>${escapeHtml(r.model || '—')}</td>
+          <td class="small">${keyHtml}</td>
+          <td>${status}</td>
+        </tr>`;
+      }).join('');
+      return `
+        <div class="panel panel-default ai-live-status">
+          <div class="panel-heading">
+            <strong>Live endpoints</strong>
+            <small class="text-muted">what the running server is using right now</small>
+            <span class="pull-right">
+              <button type="button" class="btn btn-xs btn-default ai-live-refresh">Refresh</button>
+              <button type="button" class="btn btn-xs btn-info ai-live-test">Test all endpoints</button>
+            </span>
+          </div>
+          <div class="panel-body table-responsive">
+            <table class="table table-condensed ai-live-table">
+              <thead><tr><th>Role</th><th>Provider</th><th>Endpoint</th><th>Model</th><th>Key</th><th>Status</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        </div>`;
+    },
+
     renderProviders() {
       const names = (this.state.reserved_profiles || ['dm', 'npc', 'battle'])
         .concat(Object.keys(this.draft.providers || {}))
         .filter((name, idx, arr) => arr.indexOf(name) === idx);
       return `
+        ${this.renderLiveStatus()}
         ${names.map((name) => this.renderProfile(name)).join('')}
         <div class="form-inline ai-config-add-profile">
           <input type="text" class="form-control input-sm ai-config-new-profile" placeholder="profile name (e.g. fast_chat)">
@@ -610,6 +684,22 @@
         $.ajax({ url: '/ai/config/reload', method: 'POST', dataType: 'json' })
           .done((data) => self.receive(data))
           .fail((xhr) => self.showError(xhr));
+      });
+      this.$root.on('click', '.ai-live-refresh', () => self.loadLive());
+      this.$root.on('click', '.ai-live-test', function () {
+        const $btn = $(this);
+        $btn.prop('disabled', true).text('Testing…');
+        $.ajax({ url: '/ai/status/test', method: 'POST', dataType: 'json' })
+          .done((res) => {
+            self.liveTests = res.results || {};
+            const $card = self.$root.find('.ai-live-status');
+            if ($card.length) $card.replaceWith(self.renderLiveStatus());
+          })
+          .fail((xhr) => {
+            $btn.prop('disabled', false).text('Test all endpoints');
+            const msg = (xhr.responseJSON && xhr.responseJSON.error) || 'Endpoint test failed';
+            self.$root.find('.ai-config-status').html(`<span class="text-danger">${escapeHtml(msg)}</span>`);
+          });
       });
     },
   };

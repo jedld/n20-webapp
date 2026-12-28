@@ -78,6 +78,7 @@ from .helpers.special_effects import (
 from .helpers.template_globals import (
     controller_of,
     entities_controlled_by,
+    visible_log_entries_for_username,
     visible_log_messages_for_username,
 )
 
@@ -259,6 +260,26 @@ def _json_renderer(battle_map, battle, padding, logger=None):
     )
 
 
+def _premark_tiles_for_template(my_2d_array):
+    """Fast-path simple tile markup (helpers.tile_markup) for map.html."""
+    try:
+        from .helpers.tile_markup import premark_simple_tiles
+        from .helpers.campaign_config import highlight_doors_enabled
+        from .helpers.runtime_state import get_index_data
+        try:
+            index_data = get_index_data() or {}
+        except Exception:
+            index_data = {}
+        premark_simple_tiles(
+            my_2d_array, get_tile_px(),
+            highlight_doors=highlight_doors_enabled(index_data),
+        )
+    except Exception:
+        # Purely an optimization: on any error every tile keeps the full
+        # Jinja path.
+        pass
+
+
 def _render_tiles_for_user(current_game, battle_map, battle, map_padding, pov_entities, logger=None, metrics=None):
     """Return (stack_layers dict|None, tiles list for template)."""
     _t0 = time.perf_counter()
@@ -287,6 +308,7 @@ def _render_tiles_for_user(current_game, battle_map, battle, map_padding, pov_en
             }
             metrics['render_mode'] = 'stack_base'
             metrics['tiles_rendered'] = len(tiles) if isinstance(tiles, list) else None
+            _premark_tiles_for_template([tiles])
             return stack_layers, [tiles]
         _t_layers = time.perf_counter()
         stack_layers = build_stack_render_layers(
@@ -299,6 +321,7 @@ def _render_tiles_for_user(current_game, battle_map, battle, map_padding, pov_en
             base_layer = stack_layers['layers'][0]
             metrics['render_mode'] = 'stack_composite'
             metrics['tiles_rendered'] = len(base_layer.get('tiles') or [])
+            _premark_tiles_for_template([base_layer['tiles']])
             return stack_layers, [base_layer['tiles']]
     _t_plain = time.perf_counter()
     renderer = _json_renderer(battle_map, battle, map_padding, logger=logger)
@@ -306,6 +329,7 @@ def _render_tiles_for_user(current_game, battle_map, battle, map_padding, pov_en
     metrics['json_render_ms'] = (time.perf_counter() - _t_plain) * 1000.0
     metrics['render_mode'] = 'plain'
     metrics['tiles_rendered'] = len(tiles) if isinstance(tiles, list) else None
+    _premark_tiles_for_template([tiles])
     return None, [tiles]
 
 
@@ -495,7 +519,7 @@ def index():
 
     tiles_dimension_height = map_height * tile_px
     tiles_dimension_width = map_width * tile_px
-    messages = visible_log_messages_for_username(session['username'], user_role())
+    messages = visible_log_entries_for_username(session['username'], user_role())
 
     entity_ids = []
     for info in get_controllers():

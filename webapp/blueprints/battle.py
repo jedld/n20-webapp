@@ -59,6 +59,7 @@ from .helpers.template_globals import (
     entities_controlled_by,
     entity_owners,
     controller_of,
+    visible_log_entries_for_username,
     visible_log_messages_for_username,
     reaction_template_for,
 )
@@ -174,15 +175,21 @@ def _hide_cache_key(current_game, entity, battle, battle_map):
 @battle_bp.route('/api/combat-log', methods=['GET'])
 def combat_log():
     battle = get_current_game().get_current_battle()
-    logs = visible_log_messages_for_username(session['username'], user_role())
-    response =[{'message': log} for log in logs]
+    entries = visible_log_entries_for_username(session['username'], user_role())
+    response = []
+    for entry in entries:
+        row = {'message': entry.get('message', '')}
+        for key in ('timestamp', 'html', 'rich', 'line_class'):
+            if entry.get(key) is not None:
+                row[key] = entry[key]
+        response.append(row)
     return jsonify(combat_log=response)
 
 @battle_bp.route('/combat-log', methods=['GET'])
 def get_combat_log():
     battle = get_current_game().get_current_battle()
-    logs = visible_log_messages_for_username(session['username'], user_role())
-    return render_template('combat-log.html', combat_log=logs,
+    entries = visible_log_entries_for_username(session['username'], user_role())
+    return render_template('combat-log.html', combat_log=entries,
                            username=session['username'], role=user_role())
 @battle_bp.route('/start', methods=['POST'])
 def start_battle():
@@ -741,6 +748,59 @@ def _attack_action_from_opts(entity, opts, battle, action_type):
     if battle and battle.in_legendary_phase(entity):
         action.legendary_action = True
     return action
+
+
+def _known_attack_target_valid(entity, action, target, battle):
+    """Validate one already-resolved attack target without the full sweep.
+
+    ``Battle.valid_targets_for`` ray-walks line of sight for every creature
+    on the map; the UI hover flow needs that list, but when the client has
+    already committed to a concrete target we only need the same checks for
+    this one candidate (mirrors the ``target_types=['enemies']`` semantics:
+    not self, not same group, alive, in range, seen, action validates).
+    """
+    from natural20.weapons import compute_max_weapon_range
+
+    if entity not in battle.entities or target is entity:
+        return False
+    attack_range = compute_max_weapon_range(battle.session, action, None)
+    if attack_range is None:
+        return False
+    caster_map = battle.map_for(entity)
+    if caster_map is None:
+        return False
+
+    if target in battle.entities:
+        if not target.allow_targeting() or target.dead() or target.hp() is None:
+            return False
+        if battle.entities[target]['group'] == battle.entities[entity]['group']:
+            return False
+        target_map = battle.map_for(target)
+        if target_map is None:
+            return False
+        stack = getattr(caster_map, 'map_stack', None)
+        if stack is not None and target_map is not caster_map:
+            from natural20.map_stack_targeting import stack_entity_distance_ft
+            distance_ft = stack_entity_distance_ft(
+                stack, entity, caster_map, target, target_map,
+                feet_per_grid=caster_map.feet_per_grid,
+            )
+        else:
+            distance_ft = target_map.distance(target, entity) * target_map.feet_per_grid
+        if distance_ft > attack_range:
+            return False
+        if not battle.can_see(entity, target):
+            return False
+        action.validate(target_map, target=target, battle=battle)
+        return not action.errors
+
+    if target in caster_map.interactable_objects:
+        if target.dead():
+            return False
+        if caster_map.distance(target, entity) * caster_map.feet_per_grid > attack_range:
+            return False
+        return battle.can_see(entity, target)
+    return False
 
 
 def _targetable_object_at(entity, action, battle, battle_map, x, y):
@@ -1737,8 +1797,7 @@ def action():
                 # needs for the hover-selection flow.  Validate the target
                 # directly instead.
                 if battle:
-                    allowed = battle.valid_targets_for(entity, action, include_objects=True)
-                    target_ok = target in allowed
+                    target_ok = _known_attack_target_valid(entity, action, target, battle)
                 else:
                     # Non-battle path: compute valid targets only if we
                     # haven't already done so (defensive fallback).
@@ -2429,8 +2488,15 @@ def reset_narrations():
 def get_turn():
     battle = get_current_game().get_current_battle()
     if battle:
-        print(f"current turn: {battle.current_turn().entity_uid} {session['username']}")
-        if 'dm' in user_role() or controller_of(battle.current_turn().entity_uid, session['username']):
+        current = battle.current_turn()
+        if current is None:
+            # Battle exists but initiative has not seeded a turn yet (e.g.
+            # combatants were just added and Battle.start() has not run, or
+            # a poll raced battle setup). turn.jinja renders an empty panel
+            # for this state; do not dereference the missing turn.
+            return render_template('turn.jinja', battle=battle, game_session=get_current_game().game_session, username=session['username'], readonly=True)
+        print(f"current turn: {current.entity_uid} {session['username']}")
+        if 'dm' in user_role() or controller_of(current.entity_uid, session['username']):
             return render_template('turn.jinja', battle=battle, game_session=get_current_game().game_session, username=session['username'])
         else:
             return render_template('turn.jinja', battle=battle, game_session=get_current_game().game_session, username=session['username'], readonly=True)

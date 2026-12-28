@@ -96,6 +96,14 @@
     "rule": "/ai/set-model"
   },
   {
+    "endpoint": "ai.ai_status",
+    "rule": "/ai/status"
+  },
+  {
+    "endpoint": "ai.ai_status_test",
+    "rule": "/ai/status/test"
+  },
+  {
     "endpoint": "ai_chat",
     "rule": "/ai/chat"
   },

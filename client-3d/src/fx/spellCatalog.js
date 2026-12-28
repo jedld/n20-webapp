@@ -329,6 +329,9 @@ const RECIPES = {
   invisibility: {
     kind: 'aura', color: 0xc8e6ff, duration: 0.55, at: 'target',
   },
+  see_invisibility: {
+    kind: 'aura', color: 0xb4dcff, duration: 0.55, at: 'source',
+  },
   greater_invisibility: {
     kind: 'aura', color: 0xe6f0ff, duration: 0.6, at: 'target',
   },

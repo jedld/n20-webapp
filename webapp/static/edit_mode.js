@@ -7,8 +7,11 @@
     itemsById: {},
     itemsByRuntimeUid: {},
     terrainById: {},
+    fixturesByCoord: {},
     loaded: false,
   };
+
+  let editTileIndex = null;
 
   let dragHandle = null;
   let dragGhost = null;
@@ -63,11 +66,68 @@
     );
   }
 
+  function isBulkWallTerrain(item) {
+    if (!item || item.kind !== 'terrain') {
+      return false;
+    }
+    return item.token === '#' || item.object_type === 'stone_wall' || item.category === 'wall';
+  }
+
   function shouldRenderFixtureLabel(item) {
+    if (isBulkWallTerrain(item)) {
+      return false;
+    }
     if (item.source === 'inline_note') {
       return true;
     }
     return isShiftDraggableItem(item);
+  }
+
+  function coordKey(x, y) {
+    return `${x},${y}`;
+  }
+
+  function indexFixtureAt(item) {
+    if (!item || item.x == null || item.y == null) {
+      return;
+    }
+    const key = coordKey(item.x, item.y);
+    if (!overlayState.fixturesByCoord[key]) {
+      overlayState.fixturesByCoord[key] = [];
+    }
+    overlayState.fixturesByCoord[key].push(item);
+  }
+
+  function fixturesAtCoord(x, y) {
+    return (overlayState.fixturesByCoord[coordKey(x, y)] || []).slice();
+  }
+
+  function invalidateEditTileIndex() {
+    editTileIndex = null;
+  }
+
+  function rebuildEditTileIndex() {
+    const index = Object.create(null);
+    const stack = stackEditContext();
+    const selector = stack
+      ? `.map-stack-overlay[data-layer-map="${stack.mapName}"] .map-stack-tile`
+      : '.tiles-container .tile';
+    document.querySelectorAll(selector).forEach((el) => {
+      if (!stack && el.classList.contains('map-stack-underlay-tile')) {
+        return;
+      }
+      const x = el.getAttribute('data-coords-x');
+      const y = el.getAttribute('data-coords-y');
+      if (x == null || y == null) {
+        return;
+      }
+      const key = coordKey(x, y);
+      if (!index[key]) {
+        index[key] = $(el);
+      }
+    });
+    editTileIndex = index;
+    return index;
   }
 
   function clearOverlay() {
@@ -78,7 +138,9 @@
     overlayState.itemsById = {};
     overlayState.itemsByRuntimeUid = {};
     overlayState.terrainById = {};
+    overlayState.fixturesByCoord = {};
     overlayState.loaded = false;
+    invalidateEditTileIndex();
   }
 
   function ensureBanner() {
@@ -251,8 +313,11 @@
         }
       }
     }
-    const $tile = scopedEditTiles().filter(`[data-coords-x="${x}"][data-coords-y="${y}"]`);
-    return $tile.length ? $tile.first() : $();
+    if (!editTileIndex) {
+      rebuildEditTileIndex();
+    }
+    const $tile = editTileIndex[coordKey(x, y)];
+    return $tile && $tile.length ? $tile : $();
   }
 
   function createDragHandle(item, stackIndex) {
@@ -409,13 +474,17 @@
       if (item.runtime_uid) {
         overlayState.itemsByRuntimeUid[item.runtime_uid] = item;
       }
+      indexFixtureAt(item);
       if (shouldRenderFixtureLabel(item)) {
         fixtures.push(item);
       }
     });
     (overlay.terrain || []).forEach((item) => {
       overlayState.terrainById[item.id] = item;
-      fixtures.push(item);
+      indexFixtureAt(item);
+      if (shouldRenderFixtureLabel(item)) {
+        fixtures.push(item);
+      }
     });
 
     const tileGroups = groupFixturesByTile(fixtures);
@@ -427,7 +496,11 @@
 
     highlightSpawnTiles();
     highlightExistingTiles();
-    renderFixtureEdgeMarkers((overlay.items || []).concat(overlay.terrain || []));
+    renderFixtureEdgeMarkers(
+      (overlay.items || []).concat(
+        (overlay.terrain || []).filter((item) => !isBulkWallTerrain(item)),
+      ),
+    );
     if (window.MapAnnotationsEdit && overlay.annotations) {
       window.MapAnnotationsEdit.render(overlay.annotations);
     }
@@ -483,18 +556,9 @@
   }
 
   function getEditableFixturesAt(x, y) {
-    const fixtures = [];
-    Object.values(overlayState.itemsById).forEach((item) => {
-      if (item.x === x && item.y === y && item.editable) {
-        fixtures.push(item);
-      }
-    });
-    Object.values(overlayState.terrainById).forEach((item) => {
-      if (item.x === x && item.y === y && item.editable) {
-        fixtures.push(item);
-      }
-    });
-    return fixtures.slice().sort(compareFixtureStack);
+    return fixturesAtCoord(x, y)
+      .filter((item) => item.editable)
+      .sort(compareFixtureStack);
   }
 
   function collectTileFixtures(x, y, $tile) {
@@ -709,18 +773,7 @@
   }
 
   function getFixturesAt(x, y) {
-    const fixtures = [];
-    Object.values(overlayState.itemsById).forEach((item) => {
-      if (item.x === x && item.y === y) {
-        fixtures.push(item);
-      }
-    });
-    Object.values(overlayState.terrainById).forEach((item) => {
-      if (item.x === x && item.y === y) {
-        fixtures.push(item);
-      }
-    });
-    return fixtures.slice().sort(compareFixtureStack);
+    return fixturesAtCoord(x, y).sort(compareFixtureStack);
   }
 
   function findFixtureForEntityUid(entityUid) {
@@ -1339,6 +1392,7 @@
           // always re-fetch overlay data after any refresh (including
           // forceFullRefresh — that path skips scheduleOverlayReload here
           // but still needs a follow-up load once tiles are mounted).
+          invalidateEditTileIndex();
           scheduleOverlayReload(forceFullRefresh ? 0 : 400);
         }
       };

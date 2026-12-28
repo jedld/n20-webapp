@@ -185,6 +185,47 @@ def describe_llm_provider(provider: Any) -> Dict[str, Any]:
     }
 
 
+def record_provider_call(provider: Any, *, ok: bool, error: Any = None,
+                         url: Optional[str] = None) -> None:
+    """Remember the last ``send_message`` outcome on the provider instance.
+
+    Providers never raise (endpoint failures come back as prose strings), so
+    this is the only place the real transport error survives. The DM Console's
+    AI Settings > Live endpoints panel and the provider-info payloads surface
+    it as ``last_error``.
+    """
+    try:
+        if ok:
+            provider.last_error = None
+        else:
+            provider.last_error = {
+                'message': str(error)[:500],
+                'url': url,
+                'at': time.time(),
+            }
+    except Exception:
+        pass
+
+
+def provider_endpoint_info(provider: Any) -> Dict[str, Any]:
+    """Common endpoint fields for provider-info payloads (never the key)."""
+    info: Dict[str, Any] = {}
+    if provider is None:
+        return info
+    base_url = getattr(provider, 'base_url', None)
+    if base_url:
+        info['base_url'] = base_url
+    if hasattr(provider, 'api_key'):
+        info['api_key_configured'] = bool(getattr(provider, 'api_key', None))
+    timeout = getattr(provider, 'request_timeout', None)
+    if timeout:
+        info['timeout_s'] = timeout
+    last_error = getattr(provider, 'last_error', None)
+    if isinstance(last_error, dict):
+        info['last_error'] = dict(last_error)
+    return info
+
+
 def format_llm_provider_log(provider_info: Dict[str, Any]) -> str:
     parts = []
     if provider_info.get('provider_type'):
@@ -501,6 +542,7 @@ class OpenAIProvider(LLMProvider):
         self.client = None
         self.current_model = "gpt-4"
         self.conversation_history = []
+        self.last_error = None
     
     def initialize(self, config: Dict[str, Any]) -> bool:
         try:
@@ -525,6 +567,7 @@ class OpenAIProvider(LLMProvider):
     
     def send_message(self, messages: List[Dict[str, str]]) -> str:
         if not self.client:
+            record_provider_call(self, ok=False, error='OpenAI provider not initialized')
             return "OpenAI provider not initialized"
         
         try:
@@ -547,10 +590,12 @@ class OpenAIProvider(LLMProvider):
             assistant_response = response.choices[0].message.content
             self.conversation_history.append({"role": "assistant", "content": assistant_response})
             
+            record_provider_call(self, ok=True)
             return assistant_response
             
         except Exception as e:
             logger.error(f"Error sending message to OpenAI: {e}")
+            record_provider_call(self, ok=False, error=e, url='https://api.openai.com/v1/chat/completions')
             return f"Error communicating with AI: {str(e)}"
     
     def get_available_models(self) -> List[str]:
@@ -577,6 +622,7 @@ class AnthropicProvider(LLMProvider):
         self.api_key = None
         self.current_model = "claude-3-sonnet-20240229"
         self.conversation_history = []
+        self.last_error = None
     
     def initialize(self, config: Dict[str, Any]) -> bool:
         try:
@@ -590,6 +636,7 @@ class AnthropicProvider(LLMProvider):
     
     def send_message(self, messages: List[Dict[str, str]]) -> str:
         if not self.api_key:
+            record_provider_call(self, ok=False, error='Anthropic provider not initialized')
             return "Anthropic provider not initialized"
         
         try:
@@ -628,12 +675,19 @@ class AnthropicProvider(LLMProvider):
                 result = response.json()
                 assistant_response = result['content'][0]['text']
                 self.conversation_history.append({"role": "assistant", "content": assistant_response})
+                record_provider_call(self, ok=True)
                 return assistant_response
             else:
+                record_provider_call(
+                    self, ok=False,
+                    error=f"API Error: {response.status_code} - {response.text}",
+                    url="https://api.anthropic.com/v1/messages")
                 return f"API Error: {response.status_code} - {response.text}"
                 
         except Exception as e:
             logger.error(f"Error sending message to Anthropic: {e}")
+            record_provider_call(self, ok=False, error=e,
+                                 url="https://api.anthropic.com/v1/messages")
             return f"Error communicating with AI: {str(e)}"
     
     def get_available_models(self) -> List[str]:
@@ -662,6 +716,7 @@ class OllamaProvider(LLMProvider):
         self.context_window = opts.get('context_window', 8000)  # Default context window size
         self.request_timeout = int(os.environ.get('OLLAMA_TIMEOUT', '60'))
         self.conversation_history = []
+        self.last_error = None
     
     def initialize(self, config: Dict[str, Any]) -> bool:
         try:
@@ -791,17 +846,24 @@ class OllamaProvider(LLMProvider):
                         return "I'm here to help with your D&D game! I can provide information about the current map, entities, characters, and battle status. What would you like to know?"
                 
                 logger.debug(f"[OllamaProvider] Raw response content: '{content}'")
+                record_provider_call(self, ok=True)
                 return content
             else:
                 print("Response:", response)
                 logger.error(f"Ollama API error: {response.status_code} - {response.text}")
+                record_provider_call(
+                    self, ok=False,
+                    error=f"Error: Ollama API returned {response.status_code}: {response.text}",
+                    url=f"{self.base_url}/api/chat")
                 return f"Error: Ollama API returned {response.status_code}"
                 
         except requests.exceptions.RequestException as e:
             logger.error(f"Error sending message to Ollama: {e}")
+            record_provider_call(self, ok=False, error=e, url=f"{self.base_url}/api/chat")
             return f"Error communicating with Ollama: {str(e)}"
         except Exception as e:
             logger.error(f"Unexpected error in Ollama send_message: {e}")
+            record_provider_call(self, ok=False, error=e, url=f"{self.base_url}/api/chat")
             return f"Unexpected error: {str(e)}"
     
     def get_available_models(self) -> List[str]:
@@ -856,6 +918,7 @@ class LlamaCppProvider(LLMProvider):
         self.max_tokens = int(opts.get('max_tokens') or os.environ.get('LLAMA_CPP_MAX_TOKENS', '1000') or 1000)
         self.context_window = opts.get('context_window')
         self.conversation_history = []
+        self.last_error = None
 
     @staticmethod
     def _thinking_enabled() -> bool:
@@ -940,6 +1003,9 @@ class LlamaCppProvider(LLMProvider):
 
     def send_message(self, messages: List[Dict[str, str]]) -> str:
         if not self.current_model:
+            record_provider_call(self, ok=False,
+                                 error='llama.cpp provider not initialized or no model selected',
+                                 url=f"{self.base_url}/v1/chat/completions")
             return "llama.cpp provider not initialized or no model selected"
 
         context_summary = summarize_llm_messages(
@@ -1022,6 +1088,7 @@ class LlamaCppProvider(LLMProvider):
                         "finish_reason=%s",
                         finish_reason
                     )
+            record_provider_call(self, ok=True)
             return content or ""
         except requests.exceptions.Timeout as e:
             elapsed_ms = (time.monotonic() - started) * 1000.0 if 'started' in locals() else None
@@ -1033,6 +1100,8 @@ class LlamaCppProvider(LLMProvider):
                 format_llm_context_log(context_summary),
                 e,
             )
+            record_provider_call(self, ok=False, error=e,
+                                 url=f"{self.base_url}/v1/chat/completions")
             return f"Error communicating with llama.cpp: {str(e)}"
         except requests.exceptions.RequestException as e:
             logger.error(
@@ -1041,9 +1110,13 @@ class LlamaCppProvider(LLMProvider):
                 format_llm_context_log(context_summary),
                 e,
             )
+            record_provider_call(self, ok=False, error=e,
+                                 url=f"{self.base_url}/v1/chat/completions")
             return f"Error communicating with llama.cpp: {str(e)}"
         except Exception as e:
             logger.error(f"Unexpected error in llama.cpp send_message: {e}")
+            record_provider_call(self, ok=False, error=e,
+                                 url=f"{self.base_url}/v1/chat/completions")
             return f"Unexpected error: {str(e)}"
 
     def get_available_models(self) -> List[str]:
@@ -1144,6 +1217,7 @@ class JevProvider(LLMProvider):
         self._request_log_lock = threading.Lock()
         self.client = None
         self.initialized = False
+        self.last_error = None
 
     @classmethod
     def _resolve_base_url(cls, *candidates) -> str:
@@ -1245,6 +1319,7 @@ class JevProvider(LLMProvider):
                 response={'raw': self._response_payload(result, 'action'), 'parsed': parsed},
                 latency_ms=(time.perf_counter() - t0) * 1000,
             )
+            record_provider_call(self, ok=True)
             return parsed
         except Exception as e:
             self._emit_request_log(
@@ -1255,6 +1330,7 @@ class JevProvider(LLMProvider):
                 latency_ms=(time.perf_counter() - t0) * 1000,
             )
             logger.error(f"[JevProvider] decide_action failed: {e}")
+            record_provider_call(self, ok=False, error=e, url=self.base_url)
             return None
 
     def decide_bool(self, state: str, instructions: str) -> Optional[Dict[str, Any]]:
@@ -2990,6 +3066,7 @@ class LLMHandler:
             "provider_type": type(self.current_provider).__name__,
             "available_models": self.get_available_models()
         }
+        info.update(provider_endpoint_info(self.current_provider))
         
         # Add provider-specific info
         if hasattr(self.current_provider, 'current_model'):
@@ -3016,6 +3093,10 @@ class LLMHandler:
             info['current_model'] = provider.current_model
         if hasattr(provider, 'base_url'):
             info['base_url'] = provider.base_url
+        if hasattr(provider, 'api_key'):
+            info['api_key_configured'] = bool(provider.api_key)
+        if isinstance(getattr(provider, 'last_error', None), dict):
+            info['last_error'] = dict(provider.last_error)
         if hasattr(provider, 'get_context_window'):
             context_window = provider.get_context_window()
             if context_window:
@@ -3049,6 +3130,10 @@ class LLMHandler:
             info['current_model'] = provider.current_model
         if hasattr(provider, 'base_url'):
             info['base_url'] = provider.base_url
+        if hasattr(provider, 'api_key'):
+            info['api_key_configured'] = bool(provider.api_key)
+        if isinstance(getattr(provider, 'last_error', None), dict):
+            info['last_error'] = dict(provider.last_error)
         return info
 
     def clear_history(self):

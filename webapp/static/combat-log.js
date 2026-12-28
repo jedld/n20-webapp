@@ -51,8 +51,11 @@ socket.on('message', function (data) {
     console.log('Message received:', data);
     switch (data.type) {
         case 'console':
-            var console_message = data.message;
-            $('.container #console').append('<p>' + console_message + '</p>');
+            if (window.N20LogRender) {
+                N20LogRender.appendEntry('.container #console', data);
+            } else {
+                $('.container #console').append('<p>' + data.message + '</p>');
+            }
             break;
     }
 });

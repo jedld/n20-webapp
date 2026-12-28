@@ -37,6 +37,7 @@ class _StubGame:
     def __init__(self, battle):
         self._battle = battle
         self.dm_turn_hold = None
+        self.game_session = None
 
     def get_current_battle(self):
         return self._battle
@@ -99,3 +100,29 @@ class TestTurnOrderRoute:
     def test_turn_order_round_visible_to_dm(self, monkeypatch):
         html = self._get(monkeypatch, _FakeBattle(2), username='dm', role=['dm'])
         assert 'round-indicator-number">3<' in html
+
+
+class TestGetTurnRoute:
+    """GET /turn must survive an active battle with no seeded turn.
+
+    Right after combatants are added (before Battle.start() rolls initiative,
+    or while a client poll races setup) battle.current_turn() is None. The
+    route used to dereference it and answer 500 AttributeError.
+    """
+
+    def _get(self, monkeypatch, battle, username='player'):
+        monkeypatch.setattr(battle_module, 'get_current_game', lambda: _StubGame(battle))
+        client = app.test_client()
+        with client.session_transaction() as sess:
+            sess['username'] = username
+        return client.get('/turn')
+
+    def test_turn_without_current_turn_returns_empty_ok(self, monkeypatch):
+        # Empty combat_order -> current_turn() is None (same as _FakeBattle).
+        response = self._get(monkeypatch, _FakeBattle(0))
+        assert response.status_code == 200
+        assert response.get_data(as_text=True).strip() == ''
+
+    def test_turn_without_current_turn_ok_for_dm(self, monkeypatch):
+        response = self._get(monkeypatch, _FakeBattle(0), username='dm')
+        assert response.status_code == 200
