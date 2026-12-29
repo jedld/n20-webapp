@@ -247,3 +247,89 @@ describe('Utils compact die-roll popover', () => {
     expect(panel.classList.contains('is-open')).toBe(false);
   });
 });
+
+describe('Utils budget-aware movement path drawing', () => {
+  function setup() {
+    const dom = new JSDOM('<div class="tiles-container"></div>', { url: 'http://localhost/' });
+    const Utils = loadUtils(dom);
+    Utils._movementGridOrigin = { ox: 0, oy: 0, tile: 10 };
+    Utils.getStackCompositeOffset = () => ({ active: false, x: 0, y: 0, mapName: null });
+    Utils._movementLastSignature = null;
+    const strokes = [];
+    const ctx = {
+      canvas: { width: 200, height: 200 },
+      strokeStyle: 'green',
+      fillStyle: 'green',
+      lineDash: [],
+      current: [],
+      clearRect() {},
+      beginPath() { this.current = []; },
+      moveTo(x, y) { this.current.push({ type: 'move', x, y }); },
+      lineTo(x, y) { this.current.push({ type: 'line', x, y }); },
+      setLineDash(dash) { this.lineDash = dash; },
+      stroke() {
+        strokes.push({ color: this.strokeStyle, dash: this.lineDash.slice(), segments: this.current.slice() });
+      },
+      fillText() {},
+    };
+    return { Utils, ctx, strokes };
+  }
+
+  test('strokes contiguous normal, Dash, and unreachable runs separately', () => {
+    const { Utils, ctx, strokes } = setup();
+    Utils._doDrawMovementPath(
+      ctx,
+      [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0]],
+      0,
+      true,
+      null,
+      { suppressArrow: true, pathColors: ['normal', 'normal', 'dash', 'unreachable'] },
+    );
+    expect(strokes).toHaveLength(3);
+    expect(strokes.map((stroke) => stroke.color)).toEqual(['green', 'yellow', 'red']);
+    expect(strokes[0].segments).toHaveLength(4); // two connected normal segments
+    expect(strokes[1].segments).toHaveLength(2);
+    expect(strokes[2].segments).toHaveLength(2);
+  });
+
+  test('uses route-indexed terrain styling for repeated squares', () => {
+    const { Utils, ctx, strokes } = setup();
+    Utils._doDrawMovementPath(
+      ctx,
+      [[0, 0], [1, 0], [0, 0], [0, 1], [0, 0]],
+      0,
+      true,
+      [
+        { x: 0, y: 0, difficult: false },
+        { x: 1, y: 0, difficult: false },
+        { x: 0, y: 0, difficult: true },
+        { x: 0, y: 1, difficult: false },
+        { x: 0, y: 0, difficult: false },
+      ],
+      { suppressArrow: true },
+    );
+    expect(strokes.map((stroke) => stroke.dash)).toEqual([[], [10, 10], []]);
+    expect(strokes[2].segments.filter((segment) => segment.type === 'line')).toHaveLength(2);
+  });
+
+  test('stack base colors and metadata participate in redraw invalidation', () => {
+    const { Utils, ctx, strokes } = setup();
+    const path = [[0, 0], [1, 0]];
+    const base = {
+      stackDescent: { label: 'Descend', base_path: [[0, 0], [1, 0], [2, 0]] },
+      basePath: [[0, 0], [1, 0], [2, 0]],
+      basePathColors: ['dash', 'unreachable'],
+      baseTerrainInfo: [{ x: 1, y: 0, difficult: false }],
+    };
+    Utils._doDrawMovementPath(ctx, path, 0, true, null, { pathColors: ['normal'], ...base });
+    const firstCount = strokes.length;
+    expect(strokes.some((stroke) => stroke.color === 'yellow')).toBe(true);
+    expect(strokes.some((stroke) => stroke.color === 'red')).toBe(true);
+    Utils._doDrawMovementPath(ctx, path, 0, true, null, {
+      pathColors: ['normal'],
+      ...base,
+      basePathColors: ['normal', 'normal'],
+    });
+    expect(strokes.length).toBeGreaterThan(firstCount);
+  });
+});

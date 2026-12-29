@@ -39,7 +39,7 @@
 ] %}
 
 <!-- Map identifier for tile optimization -->
-<div class="map-metadata" data-map-name="{{ current_map_name }}"{% if stack_layers %} data-stack-id="{{ stack_layers.id }}"{% if stack_layers.get('composite_mode') %} data-stack-composite="1" data-stack-active-map="{{ stack_layers.get('active_layer_map', current_map_name) }}" data-stack-base-map="{{ stack_layers.layers[0].name if stack_layers.layers else '' }}" data-stack-anchor-x="{{ stack_layers.anchor[0] }}" data-stack-anchor-y="{{ stack_layers.anchor[1] }}"{% endif %}{% endif %} style="display: none;"></div>
+<div class="map-metadata" data-map-name="{{ current_map_name }}" data-feet-per-grid="{{ feet_per_grid or 5 }}"{% if stack_layers %} data-stack-id="{{ stack_layers.id }}"{% if stack_layers.get('composite_mode') %} data-stack-composite="1" data-stack-active-map="{{ stack_layers.get('active_layer_map', current_map_name) }}" data-stack-base-map="{{ stack_layers.layers[0].name if stack_layers.layers else '' }}" data-stack-anchor-x="{{ stack_layers.anchor[0] }}" data-stack-anchor-y="{{ stack_layers.anchor[1] }}"{% endif %}{% endif %} style="display: none;"></div>
 
 {% set stack_composite = stack_layers and stack_layers.get('composite_mode') %}
 

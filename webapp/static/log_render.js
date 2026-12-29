@@ -10,6 +10,7 @@
  *
  *  - a timestamp chip (HH:MM:SS) from the entry timestamp,
  *  - a stable per-entity color on `.log-ent[data-uid]` name spans,
+ *  - compact dice totals on `.log-roll` (full composition on hover),
  *  - hover tooltips for `.log-roll` (dice composition) and `.log-spell`
  *    (spell description),
  *  - a `data-log-path` attribute; hovering the line asks the engine
@@ -130,6 +131,48 @@
     }
   }
 
+  function rollTotalText(d) {
+    if (!d || d.total == null || d.total === '') return null;
+    return String(d.total);
+  }
+
+  function rollFormula(d) {
+    if (!d) return '';
+    var expr = d.expr ? String(d.expr) : '';
+    var total = rollTotalText(d);
+    if (expr && total) {
+      if (new RegExp('=\\s*' + escapeRegExp(total) + '\\s*$').test(expr)) return expr;
+      return expr + ' = ' + total;
+    }
+    return expr || total || '';
+  }
+
+  function escapeRegExp(text) {
+    return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function collapseRedundantTotalAfter(el, total) {
+    var next = el.nextSibling;
+    if (!next || next.nodeType !== 3) return;
+    var text = next.nodeValue || '';
+    var re = new RegExp('^\\s*=\\s*' + escapeRegExp(total) + '(?!\\d)');
+    var match = text.match(re);
+    if (match) next.nodeValue = text.slice(match[0].length);
+  }
+
+  // Server HTML and older persisted rows may still carry the full formula
+  // inside the span. Show the total in the line; the tooltip keeps the roll.
+  function compactRolls($root) {
+    if (!$root || !$root.find) return;
+    $root.find('.log-roll').each(function () {
+      var d = parseJsonAttr(this, 'data-roll');
+      var total = rollTotalText(d);
+      if (total == null) return;
+      if (this.textContent !== total) this.textContent = total;
+      collapseRedundantTotalAfter(this, total);
+    });
+  }
+
   function outcomeLabel(outcome) {
     return {
       hit: 'hit',
@@ -141,8 +184,9 @@
 
   function rollTipHtml(d) {
     var rows = [];
-    if (d.expr) rows.push('<div class="lt-expr">' + esc(d.expr) + '</div>');
-    if (d.total != null) rows.push('<div class="lt-total">= ' + esc(d.total) + '</div>');
+    var formula = rollFormula(d);
+    if (formula) rows.push('<div class="lt-expr">' + esc(formula) + '</div>');
+    else if (d.total != null) rows.push('<div class="lt-total">' + esc(d.total) + '</div>');
     if (d.dc != null) {
       rows.push('<div class="lt-dc">vs DC ' + esc(d.dc) +
         (d.outcome ? ' — <span class="lt-' + esc(d.outcome) + '">' + esc(outcomeLabel(d.outcome)) + '</span>' : '') +
@@ -230,6 +274,7 @@
       try { $p.attr('data-log-path', JSON.stringify(squares)); } catch (e) { /* ignore */ }
     }
     colorizeEntities($p);
+    compactRolls($p);
     $container.append($p);
 
     var $scroll = $(scrollSel || containerSel);
@@ -252,11 +297,13 @@
   }
 
   /* Post-process server-rendered history (index.html / combat-log.html):
-   * color entity names and make sure tooltip/hover listeners are live. */
+   * color entity names, compact dice totals, and keep hover listeners live. */
   function enhance(containerSel) {
     if (typeof $ === 'undefined') return;
     installListeners($);
-    colorizeEntities($(containerSel));
+    var $root = $(containerSel);
+    colorizeEntities($root);
+    compactRolls($root);
   }
 
   return {
@@ -266,6 +313,7 @@
     entryHtml: entryHtml,
     lineClasses: lineClasses,
     entityColor: entityColor,
+    compactRolls: compactRolls,
     // Test hooks
     _resetColorCache: function () { colorCache = {}; },
     _resetListeners: function () { listenersInstalled = false; }

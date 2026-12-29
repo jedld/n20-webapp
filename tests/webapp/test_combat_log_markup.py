@@ -65,10 +65,14 @@ def test_plain_message_and_rich_sidecars():
     # message stays plain text with the legacy timestamp prefix
     assert entry['message'].endswith(': Goblin attacked with d20(20) + 5 = 25.')
     assert '\u27e6' not in entry['message']
-    # html carries escaped spans
+    # html carries escaped spans; the line shows the total, not the formula
     assert 'class="log-ent"' in entry['html']
     assert 'class="log-roll"' in entry['html']
+    assert '>25</span>' in entry['html']
+    assert 'd20(20) + 5 = 25' not in entry['html'].split('>', 1)[-1]
     assert '\u27e6' not in entry['html']
+    # plain message still has the historical full roll text
+    assert 'd20(20) + 5 = 25' in entry['message']
     # line class for critical hits
     assert 'log-crit-hit' in entry['line_class']
     # the emitted payload carries the rich fields (backward compatible)
@@ -124,6 +128,7 @@ def test_persistence_metadata_roundtrip(tmp_path):
     assert '\u27e6' not in restored['message']
     assert restored['line_class'] == 'log-damage'
     assert 'class="log-roll"' in restored['html']
+    assert '>25</span>' in restored['html']
 
     # Restoring into a fresh logger keeps the rich fields
     fresh = SocketIOOutputLogger(FakeSocketIO())

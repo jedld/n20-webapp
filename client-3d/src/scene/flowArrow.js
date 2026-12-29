@@ -16,7 +16,16 @@
 import * as THREE from 'three';
 
 export const FLOW_COLOR = 0x2ecc71; // green, like the 2D movement preview
+export const DASH_COLOR = 0xf1c40f; // yellow: movement covered by Dash
+export const UNREACHABLE_COLOR = 0xe63946; // red: needs more movement
 export const ATTACK_COLOR = 0xe63946; // red, like the 2D targeting line
+
+export function movementSegmentColor(status, normal = FLOW_COLOR) {
+  if (typeof status === 'number') return status;
+  if (status === 'dash') return DASH_COLOR;
+  if (status === 'unreachable') return UNREACHABLE_COLOR;
+  return normal;
+}
 
 /**
  * Flat ribbon geometry along a polyline (points in the token floor plane,
@@ -35,24 +44,41 @@ export const ATTACK_COLOR = 0xe63946; // red, like the 2D targeting line
  * segment points[i] -> points[i+1] (true = dotted), mirroring the 2D
  * convention where the *entered* cell decides the segment style.
  */
-export function ribbonGeometries(points, width, dashPeriod, styles = null) {
+export function ribbonGeometries(
+  points, width, dashPeriod, styles = null, alongStart = 0, colorForSegment = null,
+) {
   const half = Math.max(0.001, width) / 2;
   const period = Math.max(0.001, dashPeriod);
   const buf = {
     flow: { positions: [], uvs: [] },
     dot: { positions: [], uvs: [] },
   };
-  const push = (style, verts, uvPairs) => {
-    const t = buf[style ? 'dot' : 'flow'];
+  // Colored routes use one geometry buffer per (color, terrain style). This
+  // keeps corner patches and UVs on the full polyline instead of splitting
+  // each color run into independent polylines.
+  const coloredBuf = new Map();
+  const bufferFor = (style, color) => {
+    if (color == null) return buf[style ? 'dot' : 'flow'];
+    const key = `${color}|${style ? 1 : 0}`;
+    let target = coloredBuf.get(key);
+    if (!target) {
+      target = { color, style, positions: [], uvs: [] };
+      coloredBuf.set(key, target);
+    }
+    return target;
+  };
+  const push = (style, verts, uvPairs, color = null) => {
+    const t = bufferFor(style, color);
     for (const v of verts) t.positions.push(v[0], v[1], v[2]);
     for (const u of uvPairs) t.uvs.push(u[0], u[1]);
   };
-  let along = 0;
+  let along = Math.max(0, Number(alongStart) || 0);
   for (let i = 0; i + 1 < points.length; i += 1) {
     const a = points[i];
     const b = points[i + 1];
     const len = Math.hypot(b.x - a.x, b.z - a.z);
     const style = styles ? Boolean(styles[i]) : false;
+    const segmentColor = colorForSegment ? colorForSegment(i) : null;
     const dx = b.x - a.x;
     const dz = b.z - a.z;
     const l = len || 1;
@@ -64,22 +90,25 @@ export function ribbonGeometries(points, width, dashPeriod, styles = null) {
     push(style, [
       [a.x + px, y, a.z + pz], [b.x + px, y, b.z + pz], [b.x - px, y, b.z - pz],
       [a.x + px, y, a.z + pz], [b.x - px, y, b.z - pz], [a.x - px, y, a.z - pz],
-    ], [[u0, 0], [u1, 0], [u1, 1], [u0, 0], [u1, 1], [u0, 1]]);
-    along += len;
+    ], [[u0, 0], [u1, 0], [u1, 1], [u0, 0], [u1, 1], [u0, 1]], segmentColor);
     if (i + 2 < points.length) {
-      // corner patch: square centred on the vertex (dir/perp of this step)
+      // Corner patch at the shared vertex, using this segment's explicit
+      // style/color. The UV range is centered at the corner distance, not at
+      // the post-segment distance (which belongs to the next run).
       const fx = (dx / l) * half;
       const fz = (dz / l) * half;
-      const u = along / period;
-      const uc = u + half / period;
-      const c = a;
+      const cornerAlong = along + len;
+      const u = Math.max(0, cornerAlong - half) / period;
+      const uc = (cornerAlong + half) / period;
+      const c = b;
       push(style, [
         [c.x + fx + px, y, c.z + fz + pz], [c.x + fx - px, y, c.z + fz - pz],
         [c.x - fx - px, y, c.z - fz - pz],
         [c.x + fx + px, y, c.z + fz + pz], [c.x - fx - px, y, c.z - fz - pz],
         [c.x - fx + px, y, c.z - fz + pz],
-      ], [[u, 0], [u, 1], [uc, 1], [u, 0], [uc, 1], [u, 0]]);
+      ], [[u, 0], [u, 1], [uc, 1], [u, 0], [uc, 1], [u, 0]], segmentColor);
     }
+    along += len;
   }
   const toGeo = (t) => {
     if (!t.positions.length) return null;
@@ -88,7 +117,20 @@ export function ribbonGeometries(points, width, dashPeriod, styles = null) {
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(t.uvs, 2));
     return geo;
   };
-  return { flow: toGeo(buf.flow), dot: styles ? toGeo(buf.dot) : null };
+  const colored = [];
+  for (const target of coloredBuf.values()) {
+    const geo = toGeo(target);
+    if (geo) colored.push({
+      color: target.color,
+      flow: target.style ? null : geo,
+      dot: target.style ? geo : null,
+    });
+  }
+  return {
+    flow: toGeo(buf.flow),
+    dot: styles ? toGeo(buf.dot) : null,
+    colored,
+  };
 }
 
 /** Single-style convenience wrapper (no difficult-terrain split). */
@@ -169,7 +211,9 @@ export function flowMaterials(color) {
   if (!set) {
     set = {
       flow: new THREE.MeshBasicMaterial({
-        color, map: flowDashTexture(), transparent: true, opacity: 0.92,
+        // Each color gets its own texture offset. Sharing the singleton texture
+        // would make MapScene update one offset for all color runs.
+        color, map: flowDashTexture().clone(), transparent: true, opacity: 0.92,
         depthWrite: false, side: THREE.DoubleSide,
       }),
       dot: new THREE.MeshBasicMaterial({
@@ -188,31 +232,75 @@ export function flowMaterials(color) {
 }
 
 /**
- * Movement preview: { group, flowMaterial, dashPeriod }.
- * Animate with ``flowMaterial.map.offset.x -= dt * repeatsPerSecond``
- * (negative offset drift slides the dashes toward the destination).
- * ``styles``: boolean per segment (true = difficult terrain, dotted).
+ * Movement preview: { group, flowMaterial, flowMaterials, dashPeriod }.
+ * Animate each flow material's map offset to slide dashes toward the
+ * destination. ``styles`` is boolean per segment (true = difficult terrain,
+ * dotted). ``segmentColors`` optionally supplies normal/dash/unreachable
+ * statuses per segment; runs of equal color share one pair of ribbons.
  */
 export function buildFlowArrow(points, {
   width,
   dashPeriod,
   styles = null,
+  segmentColors = null,
   color = FLOW_COLOR,
 } = {}) {
   const group = new THREE.Group();
-  const mats = flowMaterials(color);
-  const geos = ribbonGeometries(points, width, dashPeriod, styles);
-  if (geos.flow) group.add(new THREE.Mesh(geos.flow, mats.flow));
-  if (geos.dot) group.add(new THREE.Mesh(geos.dot, mats.dot));
+  const animatedMaterials = [];
+  const addGeometries = (geos, mats) => {
+    if (geos.flow) {
+      group.add(new THREE.Mesh(geos.flow, mats.flow));
+      if (!animatedMaterials.includes(mats.flow)) animatedMaterials.push(mats.flow);
+    }
+    if (geos.dot) group.add(new THREE.Mesh(geos.dot, mats.dot));
+  };
+  const addRibbon = (runPoints, runStyles, runColor) => {
+    const mats = flowMaterials(runColor);
+    const geos = ribbonGeometries(runPoints, width, dashPeriod, runStyles);
+    addGeometries(geos, mats);
+    return mats;
+  };
+
+  const expectedColors = Array.isArray(points) ? Math.max(0, points.length - 1) : 0;
+  if (Array.isArray(segmentColors) && segmentColors.length !== expectedColors) {
+    // Fail closed: a short/long metadata array must not shift colors onto the
+    // wrong segments or leave the final arrowhead green by default.
+    segmentColors = Array(expectedColors).fill('unreachable');
+  }
+
+  if (Array.isArray(segmentColors) && segmentColors.length) {
+    // Build one continuous polyline with per-segment materials. In particular,
+    // corner patches are emitted by ribbonGeometries on the full route, so a
+    // color boundary cannot drop or duplicate a corner patch.
+    const geos = ribbonGeometries(
+      points, width, dashPeriod, styles, 0,
+      (index) => movementSegmentColor(segmentColors[index], color),
+    );
+    for (const run of geos.colored || []) {
+      addGeometries(run, flowMaterials(run.color));
+    }
+  } else {
+    addRibbon(points, styles, color);
+  }
 
   const last = points[points.length - 1];
   const prev = points[points.length - 2] || last;
   const dir = new THREE.Vector3(last.x - prev.x, 0, last.z - prev.z);
+  const finalColor = Array.isArray(segmentColors) && points.length > 1
+    ? movementSegmentColor(segmentColors[points.length - 2], color)
+    : color;
+  const headMaterial = flowMaterials(finalColor).solid;
   if (dir.lengthSq() > 1e-8) {
-    const head = new THREE.Mesh(arrowHeadGeometry(last, dir, width * 2.4), mats.solid);
+    const head = new THREE.Mesh(arrowHeadGeometry(last, dir, width * 2.4), headMaterial);
     group.add(head);
   }
-  return { group, flowMaterial: mats.flow, dashPeriod };
+  const firstMaterial = animatedMaterials[0] || flowMaterials(color).flow;
+  return {
+    group,
+    flowMaterial: firstMaterial,
+    flowMaterials: animatedMaterials.length ? animatedMaterials : [firstMaterial],
+    dashPeriod,
+  };
 }
 
 /**

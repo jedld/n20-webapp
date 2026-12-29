@@ -25,6 +25,7 @@
     <script src="{{ asset_url('path_compute.js') }}"></script>
     <script src="{{ asset_url('log_render.js') }}"></script>
     <script src="{{ asset_url('engine.js') }}"></script>
+    <script src="{{ asset_url('vtt_menu.js') }}"></script>
     <script src="{{ asset_url('notebook.js') }}"></script>
     <script src="{{ asset_url('minimap.js') }}"></script>
     <script src="{{ asset_url('turn_order_minimize.js') }}"></script>
@@ -825,9 +826,14 @@
         </button>
         <nav id="menu" class="vtt-menu" style="display: none;" aria-label="Game menu">
             {% if 'dm' in role %}
-            <div class="vtt-menu-section">
-                <h2 class="vtt-menu-section-label">Combat</h2>
-                <ul>
+            <div class="vtt-menu-section is-collapsed" data-menu-section="combat">
+                <h2 class="vtt-menu-section-heading">
+                  <button type="button" class="vtt-menu-section-toggle" aria-expanded="false" aria-controls="vtt-menu-section-combat">
+                    <span class="glyphicon glyphicon-chevron-right vtt-menu-section-chevron" aria-hidden="true"></span>
+                    <span class="vtt-menu-section-label">Combat</span>
+                  </button>
+                </h2>
+                <ul id="vtt-menu-section-combat" hidden>
                   {% if pvp_enabled %}
                   <li style="{{ 'display: none;' if battle}}">
                     <button type="button" id="start-match" class="vtt-menu-item vtt-menu-item--danger">
@@ -851,9 +857,14 @@
                   </li>
                 </ul>
             </div>
-            <div class="vtt-menu-section">
-                <h2 class="vtt-menu-section-label">Table</h2>
-                <ul>
+            <div class="vtt-menu-section is-collapsed" data-menu-section="table">
+                <h2 class="vtt-menu-section-heading">
+                  <button type="button" class="vtt-menu-section-toggle" aria-expanded="false" aria-controls="vtt-menu-section-table">
+                    <span class="glyphicon glyphicon-chevron-right vtt-menu-section-chevron" aria-hidden="true"></span>
+                    <span class="vtt-menu-section-label">Table</span>
+                  </button>
+                </h2>
+                <ul id="vtt-menu-section-table" hidden>
                     <li>
                       <button type="button" id="switch-map" class="vtt-menu-item" data-toggle="modal" data-target="#mapModal">
                         <span class="glyphicon glyphicon-map-marker" aria-hidden="true"></span>
@@ -892,9 +903,14 @@
                     </li>
                 </ul>
             </div>
-            <div class="vtt-menu-section">
-                <h2 class="vtt-menu-section-label">Spawn</h2>
-                <ul>
+            <div class="vtt-menu-section is-collapsed" data-menu-section="spawn">
+                <h2 class="vtt-menu-section-heading">
+                  <button type="button" class="vtt-menu-section-toggle" aria-expanded="false" aria-controls="vtt-menu-section-spawn">
+                    <span class="glyphicon glyphicon-chevron-right vtt-menu-section-chevron" aria-hidden="true"></span>
+                    <span class="vtt-menu-section-label">Spawn</span>
+                  </button>
+                </h2>
+                <ul id="vtt-menu-section-spawn" hidden>
                     <li>
                       <button type="button" id="toggle-spawner" class="vtt-menu-item">
                         <span class="glyphicon glyphicon-th-large" aria-hidden="true"></span>
@@ -909,9 +925,14 @@
                     </li>
                 </ul>
             </div>
-            <div class="vtt-menu-section">
-                <h2 class="vtt-menu-section-label">Authoring</h2>
-                <ul>
+            <div class="vtt-menu-section is-collapsed" data-menu-section="authoring">
+                <h2 class="vtt-menu-section-heading">
+                  <button type="button" class="vtt-menu-section-toggle" aria-expanded="false" aria-controls="vtt-menu-section-authoring">
+                    <span class="glyphicon glyphicon-chevron-right vtt-menu-section-chevron" aria-hidden="true"></span>
+                    <span class="vtt-menu-section-label">Authoring</span>
+                  </button>
+                </h2>
+                <ul id="vtt-menu-section-authoring" hidden>
                     <li id="toggle-edit-mode">
                       <button type="button" class="vtt-menu-item">
                         <span class="glyphicon glyphicon-edit" aria-hidden="true"></span>
@@ -951,9 +972,14 @@
                 </ul>
             </div>
             {% endif %}
-            <div class="vtt-menu-section">
-                <h2 class="vtt-menu-section-label">View</h2>
-                <ul>
+            <div class="vtt-menu-section is-collapsed" data-menu-section="view">
+                <h2 class="vtt-menu-section-heading">
+                  <button type="button" class="vtt-menu-section-toggle" aria-expanded="false" aria-controls="vtt-menu-section-view">
+                    <span class="glyphicon glyphicon-chevron-right vtt-menu-section-chevron" aria-hidden="true"></span>
+                    <span class="vtt-menu-section-label">View</span>
+                  </button>
+                </h2>
+                <ul id="vtt-menu-section-view" hidden>
                     <li>
                       <button type="button" id="minimap-toggle" class="vtt-menu-item" title="Show / hide the minimap">
                         <span class="glyphicon glyphicon-screenshot" aria-hidden="true"></span>
@@ -968,9 +994,14 @@
                     </li>
                 </ul>
             </div>
-            <div class="vtt-menu-section">
-                <h2 class="vtt-menu-section-label">Session</h2>
-                <ul>
+            <div class="vtt-menu-section is-collapsed" data-menu-section="session">
+                <h2 class="vtt-menu-section-heading">
+                  <button type="button" class="vtt-menu-section-toggle" aria-expanded="false" aria-controls="vtt-menu-section-session">
+                    <span class="glyphicon glyphicon-chevron-right vtt-menu-section-chevron" aria-hidden="true"></span>
+                    <span class="vtt-menu-section-label">Session</span>
+                  </button>
+                </h2>
+                <ul id="vtt-menu-section-session" hidden>
                     <li>
                       <a class="vtt-menu-item" href="/3d">
                         <span class="glyphicon glyphicon-eye-open" aria-hidden="true"></span>

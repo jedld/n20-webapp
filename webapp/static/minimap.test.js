@@ -157,6 +157,35 @@ describe('minimap grid scan', () => {
     Minimap._state.inFlightMove = false;
   });
 
+  test('does not submit unreachable, immobile, over-budget, or truncated routes', () => {
+    const canvas = document.getElementById('minimap-canvas');
+    const responses = [
+      { path: [[1, 0], [2, 0], [3, 0]], cost: { budget: 0 }, placeable: true, reachable: false },
+      { path: [[1, 0], [2, 0], [3, 0]], cost: { budget: 0 }, placeable: true, can_move: false },
+      { path: [[1, 0], [2, 0], [3, 0]], cost: { budget: -1 }, placeable: true },
+      { path: [[1, 0], [2, 0]], cost: { budget: 10 }, placeable: true },
+    ];
+    for (const response of responses) {
+      const calls = [];
+      global.Utils = {
+        ajaxGet: (url, data, onSuccess) => {
+          calls.push({ url, data });
+          onSuccess(response);
+        },
+      };
+      global.ajaxPost = (url, data) => calls.push({ url, data });
+      global.showMapToast = () => {};
+      Minimap._state.inFlightMove = false;
+      const ev = new window.MouseEvent('click', {
+        clientX: 100 + 220 * 3.5 / 4,
+        clientY: 70,
+      });
+      canvas.dispatchEvent(ev);
+      expect(calls.filter((call) => call.url === '/action')).toHaveLength(0);
+      expect(Minimap._state.inFlightMove).toBe(false);
+    }
+  });
+
   test('panel and toggle button are created', () => {
     expect(document.getElementById('minimap-panel')).not.toBeNull();
     expect(document.getElementById('minimap-canvas')).not.toBeNull();

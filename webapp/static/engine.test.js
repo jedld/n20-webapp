@@ -181,7 +181,15 @@ const expose = new vm.Script(`({
   switchPOV: (typeof switchPOV !== 'undefined') ? switchPOV : undefined,
   requestEndTurn: (typeof requestEndTurn !== 'undefined') ? requestEndTurn : undefined,
   reportEndTurnBlocked: (typeof reportEndTurnBlocked !== 'undefined') ? reportEndTurnBlocked : undefined,
-  N20Busy: (typeof N20Busy !== 'undefined') ? N20Busy : undefined
+  N20Busy: (typeof N20Busy !== 'undefined') ? N20Busy : undefined,
+  joinMovementPathSegment: (typeof joinMovementPathSegment !== 'undefined') ? joinMovementPathSegment : undefined,
+  movementPathDrawOptions: (typeof movementPathDrawOptions !== 'undefined') ? movementPathDrawOptions : undefined,
+  movementPathSubmissionBlocked: (typeof movementPathSubmissionBlocked !== 'undefined') ? movementPathSubmissionBlocked : undefined,
+  movementCostFeet: (typeof movementCostFeet !== 'undefined') ? movementCostFeet : undefined,
+  setMovementPathTestState: (state) => {
+    if (Object.prototype.hasOwnProperty.call(state, 'currentPosition')) currentPosition = state.currentPosition;
+    if (Object.prototype.hasOwnProperty.call(state, 'movePath')) movePath = state.movePath;
+  }
 })`);
 const Engine = expose.runInContext(context);
 
@@ -2174,4 +2182,76 @@ describe('reaction prompt queue (multiple simultaneous prompts)', () => {
     queue._running = false;
     queue._rerun = false;
   }
+});
+
+describe('budget-aware movement path previews', () => {
+  test('joins a new A* segment without duplicating its pivot', () => {
+    expect(Engine.joinMovementPathSegment([], [[0, 0], [1, 0]])).toEqual([[0, 0], [1, 0]]);
+    expect(Engine.joinMovementPathSegment(
+      [[0, 0], [1, 0], [2, 0]],
+      [[2, 0], [3, 0]],
+    )).toEqual([[0, 0], [1, 0], [2, 0], [3, 0]]);
+    // A loop is a real route, not a duplicate to normalize away.
+    expect(Engine.joinMovementPathSegment(
+      [[0, 0], [1, 0], [0, 0]],
+      [[0, 0], [1, 0]],
+    )).toEqual([[0, 0], [1, 0], [0, 0], [1, 0]]);
+  });
+
+  test('forwards full-route and stack-base colors to the canvas renderer', () => {
+    const options = Engine.movementPathDrawOptions({
+      path_colors: ['normal', 'dash', 'unreachable'],
+      base_path_colors: ['dash', 'unreachable'],
+      base_terrain_info: [{ x: 1, y: 0, difficult: true }],
+      stack_descent: { base_path: [[0, 0], [1, 0], [2, 0]], label: 'Descend' },
+    });
+    expect(options.pathColors).toEqual(['normal', 'dash', 'unreachable']);
+    expect(options.basePathColors).toEqual(['dash', 'unreachable']);
+    expect(options.baseTerrainInfo).toHaveLength(1);
+    expect(options.basePath).toHaveLength(3);
+  });
+
+  test('blocks yellow, red, missing, and wrong-destination submissions', () => {
+    Engine.setMovementPathTestState({
+      currentPosition: { x: 2, y: 0, reachable: false, can_move: true },
+      movePath: [[0, 0], [1, 0], [2, 0]],
+    });
+    expect(Engine.movementPathSubmissionBlocked(2, 0)).toBe(true);
+
+    Engine.setMovementPathTestState({
+      currentPosition: { x: 2, y: 0, reachable: true, can_move: true },
+      movePath: [[0, 0], [1, 0], [2, 0]],
+    });
+    expect(Engine.movementPathSubmissionBlocked(2, 0)).toBe(false);
+    expect(Engine.movementPathSubmissionBlocked(3, 0)).toBe(true);
+
+    Engine.setMovementPathTestState({ currentPosition: null, movePath: [] });
+    expect(Engine.movementPathSubmissionBlocked(2, 0)).toBe(true);
+
+    Engine.setMovementPathTestState({
+      currentPosition: { x: 2, y: 0, reachable: true, can_move: true },
+      movePath: [[0, 0], [1, 0]],
+    });
+    expect(Engine.movementPathSubmissionBlocked()).toBe(true);
+  });
+
+  test('validates a stack descent against its base-path destination', () => {
+    Engine.setMovementPathTestState({
+      currentPosition: {
+        x: 4,
+        y: 2,
+        reachable: true,
+        can_move: true,
+        stackDescent: { base_path: [[0, 0], [1, 0], [4, 2]] },
+      },
+      movePath: [[0, 0], [1, 0]],
+    });
+    expect(Engine.movementPathSubmissionBlocked(4, 2)).toBe(false);
+    expect(Engine.movementPathSubmissionBlocked(3, 2)).toBe(true);
+  });
+
+  test('uses the response grid size for cost labels and legacy fallback', () => {
+    expect(Engine.movementCostFeet({ feet_per_grid: 10 }, 2)).toBe(20);
+    expect(Engine.movementCostFeet({}, 2)).toBe(10);
+  });
 });

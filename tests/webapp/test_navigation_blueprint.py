@@ -13,6 +13,14 @@ from webapp.app import app  # noqa: E402
 
 
 class TestNavigationBlueprint:
+    def test_path_routes_are_registered_once_by_blueprint(self):
+        path_rules = [rule for rule in app.url_map.iter_rules() if rule.rule == '/path']
+        cost_rules = [rule for rule in app.url_map.iter_rules() if rule.rule == '/path/cost_map']
+        assert len(path_rules) == 1
+        assert len(cost_rules) == 1
+        assert path_rules[0].endpoint == 'navigation.compute_path'
+        assert cost_rules[0].endpoint == 'navigation.path_cost_map'
+
     def test_unauthenticated_index_redirects_to_login(self):
         client = app.test_client()
         response = client.get('/')

@@ -1115,23 +1115,38 @@ const Utils = {
   // Internal implementation of movement path drawing (no throttling)
   _doDrawMovementPath: function (ctx, movePath, available_cost, placeable, terrainInfo, options) {
     const suppressArrow = options && options.suppressArrow === true;
+    const pathColors = options && Array.isArray(options.pathColors)
+      ? options.pathColors
+      : null;
+    const drawOptions = options || {};
     const grid = Utils._getMovementGridOrigin();
     if (!grid) return;
     const tile_size = grid.tile;
     const half = tile_size / 2;
+    const stackOff = Utils.getStackCompositeOffset();
 
     // Skip work when the request is identical to the previously rendered one.
-    // This is hot — same-tile mouseover events fire constantly.
+    // Include the complete route and terrain: two waypoint routes can share
+    // endpoints and length while having different intermediate squares.
     let signature = '';
     try {
-      const lastIdx = movePath.length - 1;
-      const last = lastIdx >= 0 ? movePath[lastIdx] : null;
-      const first = movePath[0] || null;
-      signature = (movePath.length) + '|' +
-        (first ? first[0] + ',' + first[1] : '') + '|' +
-        (last ? last[0] + ',' + last[1] : '') + '|' +
+      const pathSignature = Array.isArray(movePath)
+        ? movePath.map((p) => p[0] + ',' + p[1]).join(';')
+        : '';
+      const terrainSignature = Array.isArray(terrainInfo)
+        ? terrainInfo.map((info) => JSON.stringify(info)).join(';')
+        : '';
+      const stackSignature = JSON.stringify({
+        stackDescent: drawOptions.stackDescent || null,
+        basePath: drawOptions.basePath || null,
+        basePathColors: drawOptions.basePathColors || null,
+        baseTerrainInfo: drawOptions.baseTerrainInfo || null,
+      });
+      signature = pathSignature + '|' + terrainSignature + '|' +
         available_cost + '|' + (placeable ? 1 : 0) + '|' + (suppressArrow ? 1 : 0) + '|' +
-        grid.ox + ',' + grid.oy + ',' + grid.tile;
+        (pathColors ? pathColors.join(',') : '') + '|' + stackSignature + '|' +
+        grid.ox + ',' + grid.oy + ',' + grid.tile + '|' +
+        JSON.stringify(stackOff);
     } catch (e) { signature = ''; }
     if (signature && Utils._movementLastSignature === signature) {
       return;
@@ -1141,7 +1156,10 @@ const Utils = {
     ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
     if (!movePath || movePath.length === 0) return;
 
-    // Build terrain lookup once.
+    // Terrain metadata is route-indexed, not coordinate-indexed. A loop can
+    // enter the same square from different directions with different costs.
+    // Keep the coordinate lookup only as a compatibility fallback for older
+    // callers that supplied metadata for just the new A* segment.
     const terrainLookup = {};
     if (terrainInfo) {
       for (let i = 0; i < terrainInfo.length; i++) {
@@ -1149,9 +1167,14 @@ const Utils = {
         terrainLookup[info.x + ',' + info.y] = !!info.difficult;
       }
     }
+    const indexedTerrain = Array.isArray(terrainInfo) && terrainInfo.length === movePath.length;
+    const terrainAt = (index) => {
+      if (indexedTerrain) return !!terrainInfo[index].difficult;
+      const point = movePath[index];
+      return !!terrainLookup[point[0] + ',' + point[1]];
+    };
 
     // Compute all centers in O(n) with no DOM reads.
-    const stackOff = Utils.getStackCompositeOffset();
     const centers = new Array(movePath.length);
     for (let i = 0; i < movePath.length; i++) {
       const c = movePath[i];
@@ -1160,13 +1183,20 @@ const Utils = {
       centers[i] = { x: grid.ox + gx * tile_size + half, y: grid.oy + gy * tile_size + half };
     }
 
-    // Group segments by dashed/solid and stroke each group with ONE path.
-    // Far fewer ctx state changes than per-segment beginPath/stroke.
+    // Stroke contiguous runs with one path per run. Grouping non-adjacent
+    // segments would reconnect them across a differently-colored run.
     ctx.strokeStyle = 'green';
     ctx.lineWidth = 5;
 
-    const flush = (dashed, segments) => {
+    const segmentColor = (segmentIndex) => {
+      const status = pathColors ? pathColors[segmentIndex - 1] : null;
+      if (status === 'dash') return 'yellow';
+      if (status === 'unreachable') return 'red';
+      return 'green';
+    };
+    const flush = (color, dashed, segments) => {
       if (segments.length === 0) return;
+      ctx.strokeStyle = color;
       ctx.setLineDash(dashed ? [10, 10] : []);
       ctx.beginPath();
       for (let i = 0; i < segments.length; i++) {
@@ -1177,18 +1207,20 @@ const Utils = {
       ctx.stroke();
     };
 
-    const solidSegs = [];
-    const dashedSegs = [];
+    let run = null;
     for (let i = 1; i < movePath.length; i++) {
       const a = centers[i - 1];
       const b = centers[i];
-      const x = movePath[i][0], y = movePath[i][1];
-      const seg = { fx: a.x, fy: a.y, tx: b.x, ty: b.y };
-      if (terrainLookup[x + ',' + y]) dashedSegs.push(seg);
-      else solidSegs.push(seg);
+      const dashed = terrainAt(i);
+      const color = segmentColor(i);
+      const key = color + (dashed ? '|dashed' : '|solid');
+      if (!run || run.key !== key) {
+        flush(run ? run.color : null, run ? run.dashed : false, run ? run.segments : []);
+        run = { key, color, dashed, segments: [] };
+      }
+      run.segments.push({ fx: a.x, fy: a.y, tx: b.x, ty: b.y });
     }
-    flush(false, solidSegs);
-    flush(true, dashedSegs);
+    flush(run ? run.color : null, run ? run.dashed : false, run ? run.segments : []);
 
     // Arrow + cost at the end.
     if (!suppressArrow) {
@@ -1197,7 +1229,12 @@ const Utils = {
       const prev = lastIdx > 0 ? centers[lastIdx - 1] : end;
       const angle = (lastIdx > 0) ? Math.atan2(end.y - prev.y, end.x - prev.x) : 0;
       const arrowSize = 10;
+      const finalStatus = pathColors && lastIdx > 0 ? pathColors[lastIdx - 1] : null;
+      const arrowColor = !placeable
+        ? 'red'
+        : (finalStatus === 'dash' ? 'yellow' : (finalStatus === 'unreachable' ? 'red' : 'green'));
 
+      ctx.strokeStyle = arrowColor;
       ctx.setLineDash([]);
       ctx.beginPath();
       if (placeable) {
@@ -1213,36 +1250,74 @@ const Utils = {
       ctx.stroke();
 
       ctx.font = '20px Arial';
-      ctx.fillStyle = 'green';
+      ctx.fillStyle = arrowColor;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       const costLabel = Math.round(Number(available_cost) || 0);
       ctx.fillText(String(costLabel) + 'ft', end.x, end.y + half);
 
-      if (options && options.stackDescent) {
-        const sd = options.stackDescent;
+      if (drawOptions.stackDescent) {
+        const sd = drawOptions.stackDescent;
         ctx.font = 'bold 14px Arial';
         ctx.fillStyle = '#cc5500';
         const label = sd.label || 'Jump to lower level';
         ctx.fillText(label, end.x + 6, end.y - tile_size * 0.6);
-        if (options.basePath && options.basePath.length > 1) {
-          ctx.strokeStyle = '#cc8800';
-          ctx.lineWidth = 4;
-          ctx.setLineDash([6, 4]);
-          ctx.beginPath();
-          for (let bi = 1; bi < options.basePath.length; bi++) {
-            const c0 = options.basePath[bi - 1];
-            const c1 = options.basePath[bi];
-            const p0x = grid.ox + c0[0] * tile_size + half;
-            const p0y = grid.oy + c0[1] * tile_size + half;
-            const p1x = grid.ox + c1[0] * tile_size + half;
-            const p1y = grid.oy + c1[1] * tile_size + half;
-            if (bi === 1) {
-              ctx.moveTo(p0x, p0y);
+        const basePath = drawOptions.basePath;
+        if (Array.isArray(basePath) && basePath.length > 1) {
+          const baseColors = Array.isArray(drawOptions.basePathColors)
+            ? drawOptions.basePathColors
+            : null;
+          const baseTerrainInfo = drawOptions.baseTerrainInfo;
+          const baseTerrain = {};
+          if (Array.isArray(baseTerrainInfo)) {
+            for (const info of baseTerrainInfo) {
+              baseTerrain[info.x + ',' + info.y] = !!info.difficult;
             }
-            ctx.lineTo(p1x, p1y);
           }
-          ctx.stroke();
+          const indexedBaseTerrain = Array.isArray(baseTerrainInfo)
+            && baseTerrainInfo.length === basePath.length;
+          const baseTerrainAt = (index) => {
+            if (indexedBaseTerrain) return !!baseTerrainInfo[index].difficult;
+            const point = basePath[index];
+            return !!baseTerrain[point[0] + ',' + point[1]];
+          };
+          const baseColor = (segmentIndex) => {
+            const status = baseColors ? baseColors[segmentIndex - 1] : null;
+            if (status === 'dash') return 'yellow';
+            if (status === 'unreachable') return 'red';
+            return '#cc8800';
+          };
+          let baseRun = null;
+          const flushBase = (run) => {
+            if (!run || !run.segments.length) return;
+            ctx.strokeStyle = run.color;
+            ctx.lineWidth = 4;
+            ctx.setLineDash(run.dashed ? [10, 10] : [6, 4]);
+            ctx.beginPath();
+            for (const segment of run.segments) {
+              ctx.moveTo(segment.fx, segment.fy);
+              ctx.lineTo(segment.tx, segment.ty);
+            }
+            ctx.stroke();
+          };
+          for (let bi = 1; bi < basePath.length; bi++) {
+            const c0 = basePath[bi - 1];
+            const c1 = basePath[bi];
+            const color = baseColor(bi);
+            const dashed = baseTerrainAt(bi);
+            const key = color + (dashed ? '|dashed' : '|solid');
+            if (!baseRun || baseRun.key !== key) {
+              flushBase(baseRun);
+              baseRun = { key, color, dashed, segments: [] };
+            }
+            baseRun.segments.push({
+              fx: grid.ox + c0[0] * tile_size + half,
+              fy: grid.oy + c0[1] * tile_size + half,
+              tx: grid.ox + c1[0] * tile_size + half,
+              ty: grid.oy + c1[1] * tile_size + half,
+            });
+          }
+          flushBase(baseRun);
         }
       }
     }

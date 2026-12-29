@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { arrowHeadGeometry, flatRingGeometry, ribbonGeometries, ribbonGeometry } from './flowArrow.js';
+import {
+  arrowHeadGeometry,
+  flatRingGeometry,
+  ribbonGeometries,
+  ribbonGeometry,
+  buildFlowArrow,
+  movementSegmentColor,
+  FLOW_COLOR,
+  DASH_COLOR,
+  UNREACHABLE_COLOR,
+} from './flowArrow.js';
 
 describe('ribbonGeometries style split', () => {
   const pts = [
@@ -93,5 +103,59 @@ describe('arrowHeadGeometry', () => {
     expect(pos.getX(2)).toBeLessThan(tip.x);
     // and are flat on the floor
     for (let i = 0; i < 3; i += 1) expect(pos.getY(i)).toBeCloseTo(0.06);
+  });
+});
+
+describe('budget-aware movement arrow colors', () => {
+  it('maps server statuses to normal, Dash, and unreachable colors', () => {
+    expect(movementSegmentColor('normal')).toBe(FLOW_COLOR);
+    expect(movementSegmentColor('dash')).toBe(DASH_COLOR);
+    expect(movementSegmentColor('unreachable')).toBe(UNREACHABLE_COLOR);
+  });
+
+  it('continues ribbon UVs when a color run starts partway along a route', () => {
+    const points = [
+      new THREE.Vector3(0.5, 0.06, 0.5),
+      new THREE.Vector3(1.5, 0.06, 0.5),
+    ];
+    const geo = ribbonGeometries(points, 0.16, 0.6, null, 2.5).flow;
+    const uv = geo.getAttribute('uv');
+    let minU = Infinity;
+    for (let i = 0; i < uv.count; i += 1) minU = Math.min(minU, uv.getX(i));
+    expect(minU).toBeCloseTo(2.5 / 0.6);
+  });
+
+  it('builds a mesh for each budget color and colors the arrow head', () => {
+    const previousDocument = globalThis.document;
+    globalThis.document = {
+      createElement: () => ({
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          clearRect() {}, beginPath() {}, roundRect() {}, rect() {}, fill() {},
+        }),
+      }),
+    };
+    try {
+      const points = [
+        new THREE.Vector3(0.5, 0.06, 0.5),
+        new THREE.Vector3(1.5, 0.06, 0.5),
+        new THREE.Vector3(2.5, 0.06, 0.5),
+        new THREE.Vector3(3.5, 0.06, 0.5),
+      ];
+      const arrow = buildFlowArrow(points, {
+        width: 0.16,
+        dashPeriod: 0.6,
+        segmentColors: ['normal', 'dash', 'unreachable'],
+      });
+      const colors = arrow.group.children
+        .map((child) => child.material?.color?.getHex())
+        .filter((value) => value !== undefined);
+      expect(colors).toEqual(expect.arrayContaining([FLOW_COLOR, DASH_COLOR, UNREACHABLE_COLOR]));
+      expect(arrow.flowMaterials.length).toBeGreaterThan(0);
+    } finally {
+      if (previousDocument === undefined) delete globalThis.document;
+      else globalThis.document = previousDocument;
+    }
   });
 });

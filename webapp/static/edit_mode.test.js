@@ -68,3 +68,62 @@ describe('edit mode tile lookup', () => {
     expect(Date.now() - started).toBeLessThan(2000);
   });
 });
+
+describe('edit mode menu chrome', () => {
+  function loadEditModeMenu() {
+    const html = `<!doctype html><html><body data-edit-mode="false">
+      <ul>
+        <li id="toggle-edit-mode">
+          <button type="button" class="vtt-menu-item">
+            <span class="glyphicon glyphicon-edit" aria-hidden="true"></span>
+            <span class="vtt-menu-label">Enter Edit Mode</span>
+          </button>
+        </li>
+      </ul>
+      <li id="edit-map-graph-item"></li>
+      <div class="tiles-container" data-tile-size="40"></div>
+    </body></html>`;
+    const dom = new JSDOM(html, { url: 'http://localhost/' });
+    const $ = makeJquery(dom);
+    const Utils = {
+      setVttMenuLabel(target, text) {
+        const el = typeof target === 'string'
+          ? dom.window.document.querySelector(target)
+          : (target && target.jquery ? target[0] : target);
+        if (!el) return;
+        const label = el.querySelector('.vtt-menu-label');
+        if (label) {
+          label.textContent = text;
+          return;
+        }
+        el.textContent = text;
+      },
+    };
+    const sandbox = {
+      window: dom.window,
+      document: dom.window.document,
+      $,
+      jQuery: $,
+      Utils,
+      console,
+      setTimeout,
+      clearTimeout,
+    };
+    sandbox.window.$ = $;
+    sandbox.window.jQuery = $;
+    vm.createContext(sandbox);
+    const src = fs.readFileSync(path.join(__dirname, 'edit_mode.js'), 'utf8');
+    vm.runInContext(src, sandbox);
+    return sandbox;
+  }
+
+  test('syncing the Enter Edit Mode label keeps the menu icon', async () => {
+    const sandbox = loadEditModeMenu();
+    await new Promise((resolve) => sandbox.$(resolve));
+    const item = sandbox.document.querySelector('#toggle-edit-mode');
+    expect(sandbox.window.Utils).toBeUndefined();
+    expect(item.querySelector('.glyphicon-edit')).not.toBeNull();
+    expect(item.querySelector('.vtt-menu-label').textContent).toBe('Enter Edit Mode');
+    expect(item.querySelector('button.vtt-menu-item')).not.toBeNull();
+  });
+});

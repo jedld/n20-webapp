@@ -24,6 +24,15 @@
     return String($('body').attr('data-edit-mode') || '').toLowerCase() === 'true';
   }
 
+  // utils.js declares `const Utils` at top level (global lexical scope, not a
+  // window property). window.Utils is undefined in the browser.
+  function utilsApi() {
+    if (typeof Utils !== 'undefined' && Utils) {
+      return Utils;
+    }
+    return window.Utils || null;
+  }
+
   function isPickingPath() {
     return !!(
       (window.EditProperties && typeof window.EditProperties.isPickingPath === 'function' && window.EditProperties.isPickingPath())
@@ -40,10 +49,14 @@
   function syncEditModeChrome() {
     const on = isEditMode();
     const label = on ? 'Exit Edit Mode' : 'Enter Edit Mode';
-    if (window.Utils && typeof window.Utils.setVttMenuLabel === 'function') {
-      window.Utils.setVttMenuLabel('#toggle-edit-mode', label);
+    const utils = utilsApi();
+    if (utils && typeof utils.setVttMenuLabel === 'function') {
+      utils.setVttMenuLabel('#toggle-edit-mode', label);
     } else {
-      $('#toggle-edit-mode').text(label);
+      const labelEl = document.querySelector('#toggle-edit-mode .vtt-menu-label');
+      if (labelEl) {
+        labelEl.textContent = label;
+      }
     }
     $('#toggle-edit-mode').toggleClass('is-active', on);
     $('#edit-map-graph-item').toggle(on);
@@ -161,8 +174,9 @@
     );
     $('body').append($banner);
     const currentMap = $('body').attr('data-current-map') || $('.map-metadata').attr('data-map-name');
-    if (currentMap && window.Utils && typeof window.Utils.setEditModeBannerMap === 'function') {
-      window.Utils.setEditModeBannerMap(currentMap);
+    const utils = utilsApi();
+    if (currentMap && utils && typeof utils.setEditModeBannerMap === 'function') {
+      utils.setEditModeBannerMap(currentMap);
     } else if (currentMap) {
       $banner.find('.edit-mode-banner-map').text(currentMap).removeAttr('hidden');
     }
@@ -696,8 +710,9 @@
   }
 
   function refreshTilesAfterEditChange() {
-    if (window.Utils && typeof window.Utils.refreshTileSet === 'function') {
-      window.Utils.refreshTileSet(false, false, 0, 0, null, null, true);
+    const utils = utilsApi();
+    if (utils && typeof utils.refreshTileSet === 'function') {
+      utils.refreshTileSet(false, false, 0, 0, null, null, true);
       return;
     }
     loadOverlay();
@@ -1369,12 +1384,13 @@
     if (tileRefreshWrapped) {
       return;
     }
-    const originalRefresh = window.Utils && window.Utils.refreshTileSet;
+    const utils = utilsApi();
+    const originalRefresh = utils && utils.refreshTileSet;
     if (!originalRefresh) {
       return;
     }
     tileRefreshWrapped = true;
-    window.Utils.refreshTileSet = function (
+    utils.refreshTileSet = function (
       is_setup,
       pov,
       x,
@@ -1453,8 +1469,9 @@
           return resp;
         }
         setEnabled(!!resp.edit_mode);
-        if (window.Utils && typeof window.Utils.refreshTileSet === 'function') {
-          window.Utils.refreshTileSet(false, false, 0, 0, null, null, true);
+        const utils = utilsApi();
+        if (utils && typeof utils.refreshTileSet === 'function') {
+          utils.refreshTileSet(false, false, 0, 0, null, null, true);
         }
         return resp;
       },

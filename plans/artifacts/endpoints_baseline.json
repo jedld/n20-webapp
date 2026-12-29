@@ -504,10 +504,6 @@
     "rule": "/command"
   },
   {
-    "endpoint": "compute_path",
-    "rule": "/path"
-  },
-  {
     "endpoint": "conversation_presence",
     "rule": "/conversation_presence"
   },
@@ -1306,10 +1302,6 @@
   {
     "endpoint": "notebook.notebook_update_item",
     "rule": "/notebook/items/<item_id>"
-  },
-  {
-    "endpoint": "path_cost_map",
-    "rule": "/path/cost_map"
   },
   {
     "endpoint": "read_letter",

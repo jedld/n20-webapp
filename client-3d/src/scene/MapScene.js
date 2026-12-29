@@ -32,6 +32,7 @@ import { tokenAssetUrl, isFlyingPose, isPronePose, tokenBaseY, tokenCenterOffset
 import { nameplateView, parseDmRole } from './nameplates.js';
 import { AOE_COLOR, SELECT_COLOR } from './overlays.js';
 import { buildAttackArrow, buildFlowArrow, flatRingGeometry } from './flowArrow.js';
+import { movementPathColorInfo, movementTerrainStyles } from '../input/movement.js';
 import { FxRuntime } from '../fx/FxRuntime.js';
 import { aurasForEffects, creatureAuraRings } from '../fx/statusAuras.js';
 import { doorPanelMaterials, disposeVttMaterials, loadVttMaterials, texturedBoxGeometry, wallSpecFromState } from './materials.js';
@@ -280,6 +281,7 @@ export class MapScene {
     this.scene.add(this.overlayRoot);
     this._rangeLabel = null;
     this._pathFlow = null;
+    this._pathFlows = [];
   }
 
   /**
@@ -934,7 +936,7 @@ export class MapScene {
     if (built) this.darknessSims.push(...built.sims);
   }
 
-  setPath(path, terrainInfo = null) {
+  setPath(path, terrainInfo = null, segmentColors = null) {
     this._clearOverlays();
     if (!path || path.length < 2) return;
     const pathY = 0.06;
@@ -942,28 +944,20 @@ export class MapScene {
       const c = cellCenter(gx, gy, this.cellSize);
       return new THREE.Vector3(c.x, pathY, c.z);
     });
-    // Flat 2D-style green arrow (see flowArrow.js): flowing dash on normal
-    // steps, fine dots when the segment ENTERS difficult terrain — same
-    // convention as the 2D VTT's solid-vs-dashed path preview. ``terrainInfo``
-    // comes straight from /path ([{x, y, difficult}]).
-    let styles = null;
-    if (Array.isArray(terrainInfo) && terrainInfo.length) {
-      const lookup = new Map();
-      for (const t of terrainInfo) {
-        if (t && t.difficult) lookup.set(`${t.x},${t.y}`, true);
-      }
-      styles = [];
-      for (let i = 0; i + 1 < path.length; i += 1) {
-        styles.push(lookup.has(`${path[i + 1][0]},${path[i + 1][1]}`));
-      }
-    }
+    // Flat 2D-style movement arrow (see flowArrow.js): flowing dash on normal
+    // steps, fine dots when the segment ENTERS difficult terrain, and
+    // normal/Dash/unreachable colors from the server's full-route metadata.
+    const styles = movementTerrainStyles(path, terrainInfo);
+    const colorInfo = movementPathColorInfo(path, segmentColors);
     const arrow = buildFlowArrow(points, {
       width: this.cellSize * 0.16,
       dashPeriod: this.cellSize * 0.6,
       styles,
+      segmentColors: colorInfo.colors,
     });
     this.overlayRoot.add(arrow.group);
     this._pathFlow = arrow.flowMaterial;
+    this._pathFlows = arrow.flowMaterials || (arrow.flowMaterial ? [arrow.flowMaterial] : []);
     this._pathFlowPeriod = arrow.dashPeriod;
     const last = path[path.length - 1];
     this._addCellHighlight(last[0], last[1], SELECT_COLOR, 0.35);
@@ -1001,6 +995,7 @@ export class MapScene {
     });
     this.overlayRoot.add(arrow.group);
     this._pathFlow = arrow.flowMaterial;
+    this._pathFlows = arrow.flowMaterials || (arrow.flowMaterial ? [arrow.flowMaterial] : []);
     this._pathFlowPeriod = arrow.dashPeriod;
     this._addCellHighlight(to.x, to.y, valid ? SELECT_COLOR : 0x888888, 0.32);
     this._rangeLabel = rangeLabel ? { text: rangeLabel, pos: end.clone() } : null;
@@ -1384,10 +1379,17 @@ export class MapScene {
       }
     }
     this.tweens = remaining;
-    // movement path arrow: slide the dashes toward the destination
-    if (this._pathFlow?.map) {
+    // movement path arrow: slide the dashes toward the destination. A path
+    // with several budget colors has one animated material per color run.
+    const pathFlows = this._pathFlows?.length
+      ? this._pathFlows
+      : (this._pathFlow ? [this._pathFlow] : []);
+    const advancedTextures = new Set();
+    for (const flow of pathFlows) {
+      if (!flow?.map || advancedTextures.has(flow.map)) continue;
+      advancedTextures.add(flow.map);
       const repeatsPerSec = (1.4 * this.cellSize) / (this._pathFlowPeriod || this.cellSize);
-      this._pathFlow.map.offset.x -= repeatsPerSec * dt;
+      flow.map.offset.x -= repeatsPerSec * dt;
     }
     // live physics topples (a figure that just went prone)
     const keepTopple = [];

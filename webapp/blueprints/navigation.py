@@ -43,9 +43,12 @@ from flask import (
 
 from natural20.ai.path_compute import PathCompute
 from natural20.ai.pathfinding_cost_map import build_pathfinding_snapshot
-from natural20.utils.movement import Movement, compute_actual_moves
+from natural20.utils.movement import (
+    Movement,
+    compute_actual_moves,
+    movement_budget_grids,
+)
 from natural20.player_character import PlayerCharacter
-from natural20.utils.movement import Movement
 from webapp.pov_utils import build_portrait_render_context, dm_pov_portrait_entities
 from natural20.web.json_renderer import JsonRenderer
 from natural20.web.map_state import build_map_state
@@ -196,13 +199,17 @@ def _exploration_move_budget_squares(battle_map) -> int:
     return int((int(width) + int(height)) * 4)
 
 
-def _path_response_movement_cost(battle_map, entity, path, battle, *, can_move: bool, exploration: bool):
+def _path_response_movement_cost(
+    battle_map, entity, path, battle, *, can_move: bool, exploration: bool,
+    available_movement=None,
+):
     """Return Movement cost accounting that matches pathfinding + commit rules.
 
     In combat, budget is remaining battle movement. In exploration, A* and
     MoveAction are uncapped (aside from speed==0), so cost accounting must use
     the same large budget — otherwise long previews report budget<0 and the UI
-    drops a path the server will still execute.
+    drops a path the server will still execute. ``available_movement`` lets the
+    preview use the reaction-step budget as well as the entity's normal budget.
     """
     if not path:
         return Movement.empty()
@@ -218,7 +225,334 @@ def _path_response_movement_cost(battle_map, entity, path, battle, *, can_move: 
             budget,
             test_placement=False,
         )
-    return battle_map.movement_cost(entity, path, battle=battle)
+    if available_movement is None:
+        available_movement = entity.available_movement(battle)
+    return compute_actual_moves(
+        entity,
+        path,
+        battle_map,
+        battle,
+        movement_budget_grids(available_movement, battle_map),
+        test_placement=False,
+    )
+
+
+def _path_dash_movement(entity, battle):
+    """Extra feet of movement available from Dash actions this turn.
+
+    The normal action and a bonus action can each grant one Speed of movement.
+    Step of the Wind is another bonus-action Dash, so it shares the bonus-action
+    slot rather than adding a second one. Out-of-turn previews never advertise
+    a Dash that the creature could not take.
+    """
+    if not battle or entity not in getattr(battle, 'entities', {}):
+        return 0
+    current_turn = getattr(battle, 'current_turn', None)
+    if callable(current_turn):
+        try:
+            if current_turn() is not entity:
+                return 0
+        except Exception:
+            return 0
+    try:
+        speed = entity.speed()
+    except Exception:
+        return 0
+    if not speed or speed <= 0:
+        return 0
+
+    try:
+        # A grappled creature cannot use Dash to escape the grapple: the
+        # engine keeps its available movement at zero until it is released.
+        if entity.unconscious() or entity.grappled():
+            return 0
+    except Exception:
+        pass
+
+    from natural20.actions.dash import DashAction, DashBonusAction
+
+    def resource_count(method):
+        try:
+            return max(0, int(method(battle) or 0))
+        except Exception:
+            return 0
+
+    action_slots = resource_count(entity.total_actions)
+    bonus_slots = resource_count(entity.total_bonus_actions)
+    action_dash = False
+    bonus_dash = False
+    try:
+        action_dash = action_slots > 0 and bool(DashAction.can(entity, battle))
+    except Exception:
+        pass
+    try:
+        bonus_dash = bonus_slots > 0 and bool(DashBonusAction.can(entity, battle))
+    except Exception:
+        pass
+    if not bonus_dash:
+        try:
+            from natural20.actions.step_of_the_wind_action import StepOfTheWindAction
+            bonus_dash = bonus_slots > 0 and bool(StepOfTheWindAction.can(entity, battle))
+        except Exception:
+            pass
+    # Action Surge and Haste can provide more than one action slot. Count the
+    # actual remaining slots rather than collapsing them to a single boolean.
+    return speed * ((action_slots if action_dash else 0) + (bonus_slots if bonus_dash else 0))
+
+
+def _path_preview_colors(
+    battle_map, entity, path, battle, *, available_movement, dash_movement,
+    exploration, can_move=None, movement_result=None,
+):
+    """Classify path segments as normal movement, Dash, or over budget.
+
+    ``compute_actual_moves`` already owns difficult terrain, climbing, prone,
+    squeezing, grappling and jump costs. Running it at the normal and
+    normal-plus-Dash budgets gives us the exact prefix reachable with each
+    budget without duplicating those rules in the web layer.
+    """
+    if not path:
+        return []
+    segment_count = max(0, len(path) - 1)
+    if can_move is False:
+        return ['unreachable'] * segment_count
+    if exploration or not (battle and entity in getattr(battle, 'entities', {})):
+        # Exploration has an uncapped movement pool, but blocked terrain and
+        # other impediments still matter.  Use the same cost engine as the
+        # response cost so a blocked suffix is red rather than a green route
+        # that the submission guard rejects.
+        result = movement_result
+        if result is None:
+            result = compute_actual_moves(
+                entity,
+                path,
+                battle_map,
+                battle,
+                _exploration_move_budget_squares(battle_map),
+                test_placement=False,
+            )
+        if result.impediment is None:
+            return ['normal'] * segment_count
+        normal_steps = max(0, len(result.movement) - 1)
+        return [
+            'normal' if index <= normal_steps else 'unreachable'
+            for index in range(1, len(path))
+        ]
+
+    # Keep the pools in feet until both normal and potential Dash movement
+    # are combined; Dash adds Speed to the same movement pool.  Convert the
+    # resulting pool to whole grids with the map's actual grid size.
+    normal_budget_feet = max(0, available_movement or 0)
+    total_budget_feet = normal_budget_feet + max(0, dash_movement or 0)
+    normal_budget = movement_budget_grids(normal_budget_feet, battle_map)
+    total_budget = movement_budget_grids(total_budget_feet, battle_map)
+
+    def reachable_steps(movement_budget):
+        result = compute_actual_moves(
+            entity,
+            path,
+            battle_map,
+            battle,
+            movement_budget,
+            test_placement=False,
+        )
+        if result.impediment is None:
+            return segment_count
+        return max(0, len(result.movement) - 1)
+
+    normal_steps = reachable_steps(normal_budget)
+    dash_steps = (
+        reachable_steps(total_budget) if total_budget > normal_budget else normal_steps
+    )
+    colors = []
+    for index in range(1, len(path)):
+        if index <= normal_steps:
+            colors.append('normal')
+        elif index <= dash_steps:
+            colors.append('dash')
+        else:
+            colors.append('unreachable')
+    return colors
+
+
+def _stack_path_preview_metadata(
+    battle_map, target_map, entity, battle, stack_plan, accumulated_path, *,
+    available_movement, dash_movement, can_move, exploration,
+    cache_namespace=None,
+):
+    """Add budget colors and submission status to a stack-descent plan.
+
+    A descent has two A* segments plus a vertical movement cost. Color the
+    overlay route normally, then classify the lower-floor route using the
+    movement left after the overlay and descent. ``reachable`` always describes
+    the entire route with the *current* (non-Dash) movement budget. The planner's
+    cost is recomputed here because reaction-step movement can supply a larger
+    budget than the entity's ordinary turn budget.
+    """
+    overlay_path = list(stack_plan.get('path') or [])
+    descent = stack_plan.get('stack_descent') or {}
+    base_path = list(descent.get('base_path') or [])
+    accumulated = list(accumulated_path or [])
+    if accumulated:
+        overlay_full = accumulated + (overlay_path[1:] if overlay_path else [])
+    else:
+        overlay_full = overlay_path
+
+    terrain_info = _path_terrain_info(
+        battle_map, entity, battle, overlay_full, cache_namespace=cache_namespace,
+    )
+    base_terrain_info = _path_terrain_info(
+        target_map, entity, battle, base_path, cache_namespace=cache_namespace,
+    ) if base_path else []
+
+    in_combat = bool(battle and entity in getattr(battle, 'entities', {}))
+    exploration = not in_combat
+    # A large internal budget lets us measure the complete route without
+    # truncating it. Exploration uses the same bounded pool as MoveAction so
+    # blocked/over-budget suffixes are colored from the real impediment.
+    uncapped_budget = (
+        _exploration_move_budget_squares(battle_map) if exploration
+        else 1_000_000_000
+    )
+    overlay_result = compute_actual_moves(
+        entity, overlay_full, battle_map, battle, uncapped_budget,
+        test_placement=False,
+    )
+    base_result = compute_actual_moves(
+        entity, base_path, target_map, battle, uncapped_budget,
+        test_placement=False,
+    )
+    overlay_spent = max(0, overlay_result.original_budget - overlay_result.budget)
+    base_spent = max(0, base_result.original_budget - base_result.budget)
+    vertical_cost = int(descent.get('vertical_cost_grids') or 0)
+    overlay_valid = overlay_result.impediment is None
+    placeable = bool(stack_plan.get('placeable', False))
+
+    path_colors = _path_preview_colors(
+        battle_map,
+        entity,
+        overlay_full,
+        battle,
+        available_movement=available_movement,
+        dash_movement=dash_movement,
+        exploration=exploration,
+        can_move=can_move,
+        movement_result=overlay_result if exploration else None,
+    )
+
+    if exploration or not in_combat:
+        exploration_budget = _exploration_move_budget_squares(battle_map)
+        # Color the lower route from the budget left after the overlay and
+        # vertical descent, not from a fresh full pool. This preserves blocked
+        # suffixes and makes the final reachability flag agree with execution.
+        remaining_base_budget = exploration_budget - overlay_spent - vertical_cost
+        base_color_result = compute_actual_moves(
+            entity,
+            base_path,
+            target_map,
+            battle,
+            max(0, remaining_base_budget),
+            test_placement=False,
+        )
+        base_colors = _path_preview_colors(
+            target_map,
+            entity,
+            base_path,
+            battle,
+            available_movement=None,
+            dash_movement=0,
+            exploration=True,
+            can_move=can_move,
+            movement_result=base_color_result,
+        )
+        combined_spent = overlay_spent + vertical_cost + base_spent
+        route_impediment = overlay_result.impediment or base_result.impediment
+        if route_impediment is None and combined_spent > exploration_budget:
+            route_impediment = 'movement_budget'
+        cost = dict(stack_plan.get('cost') or {})
+        cost.update({
+            'original_budget': exploration_budget,
+            'budget': exploration_budget - combined_spent,
+            'impediment': route_impediment,
+        })
+        stack_plan['cost'] = cost
+        return {
+            'path_colors': path_colors,
+            'base_path_colors': base_colors,
+            'dash_movement': 0,
+            'can_move': can_move,
+            'reachable': bool(
+                can_move and placeable and route_impediment is None
+            ),
+            'terrain_info': terrain_info,
+            'base_terrain_info': base_terrain_info,
+        }
+
+    normal_budget_feet = max(0, available_movement or 0)
+    total_budget_feet = normal_budget_feet + max(0, dash_movement or 0)
+    normal_budget = movement_budget_grids(normal_budget_feet, battle_map)
+    total_budget = movement_budget_grids(total_budget_feet, battle_map)
+
+    def reachable_steps(path, map_, budget):
+        if not overlay_valid or not path:
+            return 0
+        result = compute_actual_moves(
+            entity,
+            path,
+            map_,
+            battle,
+            max(0, budget),
+            test_placement=False,
+        )
+        if result.impediment is None:
+            return len(path) - 1
+        return max(0, len(result.movement) - 1)
+
+    base_normal_steps = reachable_steps(
+        base_path, target_map, normal_budget - overlay_spent - vertical_cost,
+    )
+    base_dash_steps = (
+        reachable_steps(
+            base_path, target_map, total_budget - overlay_spent - vertical_cost,
+        )
+        if total_budget > normal_budget else base_normal_steps
+    )
+    base_colors = []
+    for index in range(1, len(base_path)):
+        if index <= base_normal_steps:
+            base_colors.append('normal')
+        elif index <= base_dash_steps:
+            base_colors.append('dash')
+        else:
+            base_colors.append('unreachable')
+
+    total_spent = overlay_spent + vertical_cost + base_spent
+    route_impediment = overlay_result.impediment or base_result.impediment
+    if route_impediment is None and total_spent > normal_budget + 1e-9:
+        route_impediment = 'movement_budget'
+    if route_impediment is None and not can_move:
+        route_impediment = 'cannot_move'
+    reachable = bool(can_move and placeable and route_impediment is None)
+
+    # Keep the existing response shape, but make its cost agree with the
+    # adjusted (possibly reaction-step) budget used for colors and reachability.
+    cost = dict(stack_plan.get('cost') or {})
+    cost.update({
+        'original_budget': normal_budget,
+        'budget': normal_budget - total_spent,
+        'impediment': route_impediment,
+    })
+    stack_plan['cost'] = cost
+    return {
+        'path_colors': path_colors,
+        'base_path_colors': base_colors,
+        'dash_movement': dash_movement,
+        'can_move': can_move,
+        'reachable': reachable,
+        'terrain_info': terrain_info,
+        'base_terrain_info': base_terrain_info,
+    }
+
 
 # Memoize a per-(map, entity, battle) difficult-terrain lookup.
 _DIFFICULT_TERRAIN_CACHE = {}
@@ -366,15 +700,21 @@ def _background_for_stack_view(current_game, username, battle_map, display_map, 
     return current_game.get_background_image_for_user(username)
 
 
-def _difficult_terrain_lookup(battle_map, entity, battle):
-    """Return a callable(x, y) -> bool with per-tile memoization."""
+def _difficult_terrain_lookup(battle_map, entity, battle, cache_namespace=None):
+    """Return a memoized ``(x, y, from_pos) -> bool`` terrain lookup.
+
+    ``cache_namespace`` includes the render epoch and battle turn state at the
+    route call site, so dynamic terrain cannot leave stale dashed/solid styling
+    in a cached preview. Directional objects use ``from_pos`` just like the
+    authoritative movement-cost calculation.
+    """
     entity_uid = None
     try:
         eu = getattr(entity, 'entity_uid', None)
         entity_uid = eu() if callable(eu) else eu
     except Exception:
         entity_uid = None
-    key = (id(battle_map), entity_uid, id(battle))
+    key = (id(battle_map), entity_uid, id(battle), cache_namespace)
     bucket = _DIFFICULT_TERRAIN_CACHE.get(key)
     if bucket is None:
         bucket = {}
@@ -382,11 +722,18 @@ def _difficult_terrain_lookup(battle_map, entity, battle):
             _DIFFICULT_TERRAIN_CACHE.clear()
         _DIFFICULT_TERRAIN_CACHE[key] = bucket
 
-    def _lookup(x, y):
-        k = (x, y)
+    def _lookup(x, y, from_pos=None):
+        origin = tuple(from_pos) if from_pos is not None else None
+        k = (x, y, origin)
         v = bucket.get(k)
         if v is None:
-            v = bool(battle_map.difficult_terrain(entity, x, y, battle))
+            try:
+                v = bool(battle_map.difficult_terrain(
+                    entity, x, y, battle, from_pos=from_pos,
+                ))
+            except TypeError:
+                # Keep small map doubles and older map implementations usable.
+                v = bool(battle_map.difficult_terrain(entity, x, y, battle))
             bucket[k] = v
         return v
 
@@ -436,6 +783,35 @@ def _path_destination_elevation(battle_map, dest):
         return {'elevation_ft': elev_ft}
     except Exception:
         return None
+
+
+def _path_terrain_info(battle_map, entity, battle, path, cache_namespace=None):
+    """Build terrain/elevation metadata for a complete rendered route.
+
+    ``path`` may include accumulated waypoints. Keeping one entry per square
+    lets both VTTs style the whole route, not just the latest A* segment.
+    """
+    terrain_info = []
+    if not path:
+        return terrain_info
+    diff_lookup = _difficult_terrain_lookup(
+        battle_map, entity, battle, cache_namespace=cache_namespace,
+    )
+    has_elevation = bool(getattr(battle_map, 'has_elevation', lambda: False)())
+    prev_sq = None
+    for x, y in path:
+        entry = {
+            'x': x,
+            'y': y,
+            'difficult': bool(diff_lookup(x, y, prev_sq)),
+        }
+        if has_elevation and prev_sq is not None:
+            elev = _path_step_elevation(battle_map, entity, prev_sq, (int(x), int(y)))
+            if elev:
+                entry.update(elev)
+        terrain_info.append(entry)
+        prev_sq = (int(x), int(y))
+    return terrain_info
 
 
 def pov_entities():
@@ -557,6 +933,7 @@ def index():
         messages=messages,
         current_map=battle_map.name,
         current_map_name=battle_map.name,
+        feet_per_grid=getattr(battle_map, 'feet_per_grid', 5) or 5,
         read_notes=current_game.read_notes,
         is_setup=False,
         background_height=tiles_dimension_height,
@@ -819,9 +1196,19 @@ def _step_window_budget(entity, battle):
         window = reaction_steps.step_window(entity, battle)
         if not window or not entity.has_reaction(battle):
             return None
-        return int(window.get('feet') or 0) or None
+        # A real open window with a zero budget is different from no window:
+        # it must not fall back to the creature's ordinary remaining movement.
+        return max(0, int(window.get('feet') or 0))
     except Exception:
         return None
+
+
+def _path_render_epoch(current_game, username):
+    """Return the map render epoch used to invalidate path previews."""
+    try:
+        return int(current_game.render_epoch_for_user(username))
+    except Exception:
+        return 0
 
 
 @navigation_bp.route('/path', methods=['GET'], endpoint='compute_path')
@@ -876,13 +1263,18 @@ def compute_path():
             'cost': Movement.empty().to_dict(),
             'placeable': False,
             'terrain_info': [],
+            'path_colors': [],
+            'dash_movement': 0,
+            'reachable': False,
         })
 
     accumulated_path = request.args.get('accumulatedPath')
     if accumulated_path:
         accumulated_path = json.loads(accumulated_path)
         accumulated_path = [tuple(coord) for coord in accumulated_path]
-        accumulated_path = list(dict.fromkeys(accumulated_path))
+        # Preserve legitimate loops and repeated squares. Only the shared pivot
+        # between the accumulated route and the new A* segment is removed when
+        # the client joins them.
         if len(accumulated_path) > 0:
             entity_x, entity_y = accumulated_path[0]
             entity_x = int(entity_x)
@@ -905,9 +1297,63 @@ def compute_path():
         return jsonify(error='No entity at source'), 400
     _timing_log(f"path:entity_resolve={(time.perf_counter()-_t_entity)*1000:.1f}ms entity={getattr(entity,'name','?')} pos=({entity_x},{entity_y})")
 
-    # Step 2: Cache lookup
-    _t_cache = time.perf_counter()
+    # A new A* segment starts at the actual last accumulated square, including
+    # when a route loops back to an earlier coordinate.
+    path_start_x, path_start_y = entity_x, entity_y
+    if accumulated_path:
+        path_start_x, path_start_y = (
+            int(accumulated_path[-1][0]), int(accumulated_path[-1][1]))
+
+    # Step 2: Movement budget and Dash availability. This is deliberately
+    # before the cache lookup: spending an action or taking Dash must change
+    # both the executable budget and the colors in a cached preview.
+    _t_movement = time.perf_counter()
     _step_budget = _step_window_budget(entity, battle)
+    dash_movement = _path_dash_movement(entity, battle)
+    if battle and entity in getattr(battle, 'entities', {}):
+        available_movement = entity.available_movement(battle)
+        if _step_budget is not None:
+            # MoveAction uses the reaction window's feet directly, even when
+            # ordinary movement remains.  Reaction steps also bypass the
+            # ordinary grappled zero-movement gate (may_step permits them).
+            # A zero-foot window is still a window: it cannot fall back to the
+            # ordinary pool, and Speed 0 remains immobile.
+            available_movement = _step_budget
+            try:
+                can_move = (
+                    not entity.unconscious()
+                    and _step_budget > 0
+                    and entity.speed() > 0
+                )
+            except Exception:
+                can_move = not entity.unconscious() and _step_budget > 0
+        else:
+            # With no ordinary movement left, an available Dash still makes a
+            # preview useful: its movement is shown in yellow.
+            can_move = not entity.unconscious() and not entity.grappled() and (
+                (available_movement or 0) > 0 or dash_movement > 0
+            )
+    else:
+        # Exploration: uncapped path budget when able to move, but speed 0
+        # (shell defense, restrained, etc.) must still forbid movement.
+        speed = entity.speed() if hasattr(entity, 'speed') else 0
+        can_move = not entity.unconscious() and speed > 0
+        available_movement = None if can_move else 0
+        dash_movement = 0
+    _timing_log(f"path:movement={(time.perf_counter()-_t_movement)*1000:.1f}ms")
+
+    # Step 3: Cache lookup
+    _t_cache = time.perf_counter()
+    render_epoch = _path_render_epoch(
+        current_game, session.get('username') or 'anonymous',
+    )
+    cache_namespace = (
+        render_epoch,
+        id(battle) if battle else None,
+        getattr(battle, 'turn_seq', None),
+        getattr(battle, 'round', None),
+        getattr(battle, 'legendary_phase', None) or '',
+    )
     cache_key = (
         id(battle_map),
         getattr(entity, 'entity_uid', lambda: None)()
@@ -919,7 +1365,14 @@ def compute_path():
         bool(allow_stack_descent),
         dest_map_name or '',
         getattr(battle, 'legendary_phase', None) or '',
-        _step_budget or '',
+        _step_budget,
+        available_movement,
+        dash_movement,
+        bool(can_move),
+        render_epoch,
+        id(battle) if battle else None,
+        getattr(battle, 'turn_seq', None),
+        getattr(battle, 'round', None),
     )
     user_key = session.get('username') or 'anonymous'
     proc_cache = _PATH_RESPONSE_CACHE.setdefault(user_key, OrderedDict())
@@ -929,24 +1382,6 @@ def compute_path():
         _timing_log(f"path:cache_hit={(time.perf_counter()-_t0)*1000:.1f}ms")
         return jsonify(cached)
     _timing_log(f"path:cache_miss={(time.perf_counter()-_t_cache)*1000:.1f}ms")
-
-    # Step 3: Movement budget and can_move flag
-    _t_movement = time.perf_counter()
-    if battle and entity in getattr(battle, 'entities', {}):
-        available_movement = entity.available_movement(battle)
-        can_move = not entity.unconscious() and available_movement > 0
-        # A reaction step window (Mantle of Inspiration) grants a fresh
-        # full-speed budget when moving out of turn.
-        if _step_budget and _step_budget > (available_movement or 0):
-            available_movement = _step_budget
-            can_move = not entity.unconscious()
-    else:
-        # Exploration: uncapped path budget when able to move, but speed 0
-        # (shell defense, restrained, etc.) must still forbid movement.
-        speed = entity.speed() if hasattr(entity, 'speed') else 0
-        can_move = not entity.unconscious() and speed > 0
-        available_movement = None if can_move else 0
-    _timing_log(f"path:movement={(time.perf_counter()-_t_movement)*1000:.1f}ms")
 
     # Step 4: PathCompute construction
     _t_pc = time.perf_counter()
@@ -978,8 +1413,8 @@ def compute_path():
             battle,
             entity,
             battle_map,
-            entity_x,
-            entity_y,
+            path_start_x,
+            path_start_y,
             target_map,
             dest[0],
             dest[1],
@@ -987,6 +1422,23 @@ def compute_path():
             accumulated_path=accumulated_path,
         )
         if stack_plan:
+            exploration = not (battle and entity in getattr(battle, 'entities', {}))
+            stack_plan.update(_stack_path_preview_metadata(
+                battle_map,
+                target_map,
+                entity,
+                battle,
+                stack_plan,
+                accumulated_path,
+                available_movement=available_movement,
+                dash_movement=dash_movement,
+                can_move=can_move,
+                exploration=exploration,
+                cache_namespace=cache_namespace,
+            ))
+            stack_plan['feet_per_grid'] = (
+                getattr(battle_map, 'feet_per_grid', 5) or 5
+            )
             proc_cache[cache_key] = stack_plan
             if len(proc_cache) > _PATH_RESPONSE_CACHE_LIMIT:
                 proc_cache.popitem(last=False)
@@ -999,16 +1451,14 @@ def compute_path():
     # matching the client-side PathCompute used by the 2D movement preview.
     # The accumulated route still counts against the movement budget.
     _t_path1 = time.perf_counter()
-    path_start_x, path_start_y = entity_x, entity_y
-    if accumulated_path:
-        path_start_x, path_start_y = (
-            int(accumulated_path[-1][0]), int(accumulated_path[-1][1]))
     path = path_compute.compute_path(
         path_start_x,
         path_start_y,
         dest[0], dest[1],
         accumulated_path=accumulated_path,
-        available_movement_cost=available_movement,
+        # Preview the whole route. The renderer colors the part beyond the
+        # current budget instead of truncating the arrow at that boundary.
+        available_movement_cost=None,
     )
     _timing_log(f"path:a_star_pass1={(time.perf_counter()-_t_path1)*1000:.1f}ms found={'yes' if path else 'no'}")
 
@@ -1034,18 +1484,19 @@ def compute_path():
                 path_start_y,
                 dest[0], dest[1],
                 accumulated_path=accumulated_path,
-                available_movement_cost=available_movement,
+                available_movement_cost=None,
                 door_navigation=True,
             )
             _timing_log(f"path:a_star_pass2={(time.perf_counter()-_t_path2)*1000:.1f}ms found={'yes' if path else 'no'}")
 
     if accumulated_path:
         full_path = list(accumulated_path)
-        full_path.extend(path[1:])
+        if path:
+            full_path.extend(path[1:])
     else:
         full_path = path
 
-    # Step 9: Cost, placeable, terrain
+    # Step 9: Cost, placeable, terrain and movement-budget colors
     _t_post = time.perf_counter()
     exploration = not (battle and entity in getattr(battle, 'entities', {}))
     cost = _path_response_movement_cost(
@@ -1055,26 +1506,37 @@ def compute_path():
         battle,
         can_move=can_move,
         exploration=exploration,
+        available_movement=available_movement,
     )
-    placeable = battle_map.placeable(entity, dest[0], dest[1], battle, False)
+    path_colors = _path_preview_colors(
+        battle_map,
+        entity,
+        full_path,
+        battle,
+        available_movement=available_movement,
+        dash_movement=dash_movement,
+        exploration=exploration,
+        can_move=can_move,
+        # Reuse the cost walk already performed for the response. This keeps
+        # exploration colors and reachability on exactly the same impediment.
+        movement_result=cost,
+    )
+    reached = bool(full_path) and len(full_path) > 1 and (
+        int(full_path[-1][0]), int(full_path[-1][1])
+    ) == dest
+    # MoveAction's final placement check allows a large creature to end
+    # squeezed; use the same rule here instead of rejecting that destination.
+    placeable = battle_map.placeable(entity, dest[0], dest[1], battle, True)
+    reachable = bool(
+        can_move and reached and placeable and cost.impediment is None
+    )
 
-    terrain_info = []
-    if path:
-        diff_lookup = _difficult_terrain_lookup(battle_map, entity, battle)
-        has_elevation = bool(getattr(battle_map, 'has_elevation', lambda: False)())
-        prev_sq = None
-        for x, y in path:
-            entry = {
-                'x': x,
-                'y': y,
-                'difficult': bool(diff_lookup(x, y)),
-            }
-            if has_elevation and prev_sq is not None:
-                elev = _path_step_elevation(battle_map, entity, prev_sq, (int(x), int(y)))
-                if elev:
-                    entry.update(elev)
-            terrain_info.append(entry)
-            prev_sq = (int(x), int(y))
+    # Colors and terrain metadata both describe the complete rendered route,
+    # including any accumulated waypoints; ``path`` remains only the new A*
+    # segment for clients that append it to their existing route.
+    terrain_info = _path_terrain_info(
+        battle_map, entity, battle, full_path, cache_namespace=cache_namespace,
+    )
     _timing_log(f"path:post_process={(time.perf_counter()-_t_post)*1000:.1f}ms path_len={len(path) if path else 0} total={(time.perf_counter()-_t0)*1000:.1f}ms")
 
     path_data = {
@@ -1083,6 +1545,14 @@ def compute_path():
         "placeable": placeable,
         "terrain_info": terrain_info,
         "can_move": can_move,
+        # Grid-to-feet display conversion for clients; cost budgets remain
+        # denominated in whole grid units.
+        "feet_per_grid": getattr(battle_map, 'feet_per_grid', 5) or 5,
+        # One status per segment, aligned with full_path (including any
+        # accumulated waypoints): normal, dash, or unreachable.
+        "path_colors": path_colors,
+        "dash_movement": dash_movement,
+        "reachable": reachable,
     }
 
     # Elevation hints (additive; only present on maps with elevation data).
@@ -1145,16 +1615,28 @@ def path_cost_map():
         return jsonify(error='No entity at source'), 400
 
     _step_budget = _step_window_budget(entity, battle)
+    dash_movement = _path_dash_movement(entity, battle)
     if battle and entity in getattr(battle, 'entities', {}):
         available_movement = entity.available_movement(battle)
-        can_move = not entity.unconscious() and available_movement > 0
-        if _step_budget and _step_budget > (available_movement or 0):
+        if _step_budget is not None:
             available_movement = _step_budget
-            can_move = not entity.unconscious()
+            try:
+                can_move = (
+                    not entity.unconscious()
+                    and _step_budget > 0
+                    and entity.speed() > 0
+                )
+            except Exception:
+                can_move = not entity.unconscious() and _step_budget > 0
+        else:
+            can_move = not entity.unconscious() and not entity.grappled() and (
+                (available_movement or 0) > 0 or dash_movement > 0
+            )
     else:
         speed = entity.speed() if hasattr(entity, 'speed') else 0
         can_move = not entity.unconscious() and speed > 0
         available_movement = None if can_move else 0
+        dash_movement = 0
 
     try:
         render_epoch = int(current_game.render_epoch_for_user(username))
@@ -1166,11 +1648,17 @@ def path_cost_map():
         render_epoch,
         battle_map.name,
         bool(battle),
+        id(battle) if battle else None,
+        getattr(battle, 'turn_seq', None),
+        getattr(battle, 'round', None),
         str(getattr(entity, 'entity_uid', None) or ''),
         int(source_x),
         int(source_y),
         getattr(battle, 'legendary_phase', None) or '',
-        _step_budget or '',
+        _step_budget,
+        available_movement,
+        dash_movement,
+        bool(can_move),
     )
 
     _t_cache = time.perf_counter()
@@ -1273,6 +1761,7 @@ def path_cost_map():
         payload = {
             'snapshot': snapshot,
             'available_movement': available_movement,
+            'dash_movement': dash_movement,
             'feet_per_grid': battle_map.feet_per_grid,
             'can_move': can_move,
         }
@@ -1646,6 +2135,7 @@ def update():
             random=random,
             is_setup=is_setup,
             current_map_name=battle_map.name,
+            feet_per_grid=getattr(battle_map, 'feet_per_grid', 5) or 5,
             read_notes=current_game.read_notes,
         )
         _t_after_tpl = time.perf_counter()

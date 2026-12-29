@@ -3,7 +3,12 @@ import { createGameClient } from './gameClient.js';
 import { MapScene } from './scene/MapScene.js';
 import { isClickNotDrag } from './input/pointer.js';
 import { isAttackTargeting, isMeleeRange, isTargetingStep, rangeFeet, targetingModeForStep } from './input/targeting.js';
-import { pathReaches } from './input/movement.js';
+import {
+  joinPathSegment,
+  movementPathColorInfo,
+  movementPathReachable,
+  pathReaches,
+} from './input/movement.js';
 import { playAttackEffect, playSpellEffect } from './fx/SpellEffects.js';
 import { createObjectHud } from './scene/objectHud.js';
 import { createMeasureOverlay } from './scene/measure.js';
@@ -216,11 +221,19 @@ async function main() {
     onMove: async ({ x, y }) => {
       const actor = hoverMoveActor();
       if (!actor) return;
-      if (hoverMoveInFlight) return;
-      hoverMoveInFlight = true;
+      const requestKey = `${x},${y}`;
+      if (hoverMoveInFlightKey === requestKey) return;
+      hoverMoveInFlightKey = requestKey;
       try {
         const data = await client.getPath({ x: actor.x, y: actor.y }, { x, y });
-        if (!data || !data.path || data.placeable === false || data.path.length <= 1) {
+        const fullPath = Array.isArray(data?.path)
+          ? data.path.map(([px, py]) => [Number(px), Number(py)])
+          : null;
+        if (data && (data.reachable === false || data.can_move === false)) {
+          setStatus('Not enough movement for this path. Dash or choose a nearer square.');
+          return;
+        }
+        if (!movementPathReachable(data, fullPath) || !pathReaches(fullPath, x, y)) {
           setStatus('Cannot move to that tile from here');
           return;
         }
@@ -239,12 +252,15 @@ async function main() {
       } catch (err) {
         console.warn(err);
       } finally {
-        hoverMoveInFlight = false;
+        if (hoverMoveInFlightKey === requestKey) hoverMoveInFlightKey = null;
       }
     },
-    onMoveEnter: () => {
-      // preview the route while the cursor rests on the chip (2D parity)
-      if (hoverMovePath) scene.setPath(hoverMovePath, hoverMoveTerrain);
+    onMoveEnter: ({ x, y } = {}) => {
+      // Preview only the route belonging to this chip, and only in idle mode.
+      if (mode.kind !== 'idle' || !hoverMovePreviewCell
+          || Number(hoverMovePreviewCell.x) !== Number(x)
+          || Number(hoverMovePreviewCell.y) !== Number(y)) return;
+      if (hoverMovePath) scene.setPath(hoverMovePath, hoverMoveTerrain, hoverMoveColors);
     },
     onMoveLeave: () => {
       if (mode.kind === 'idle') scene.setPath(null);
@@ -445,10 +461,13 @@ async function main() {
   let state = null;
   let refreshTimer = null;
   let hoverTimer = null;
+  let hoverPathToken = 0;
   let lastMapName = null;
   let pointerDown = null;
   let rotateDrag = null;   // dragging a token's rotation knob (cosmetic)
 
+  let movePostSequence = 0;
+  let activeMovePost = 0;
   const mode = {
     kind: 'idle',
     entityUid: null,
@@ -456,18 +475,40 @@ async function main() {
     opts: {},
     source: null,
     path: null,
+    pathColors: null,
+    pathTerrain: null,
+    fallback: null, // prior waypoint route retained for invalid-hover rendering
+    generation: 0,
+    lastMoveRequest: null,
+    reachable: true,
+    canMove: true,
+    moveInFlight: false,
     targetSquares: null,
     waypoints: [],   // accumulated path walked through Q-pivots (like the 2D view)
     hover: null,     // last hovered square with a valid path
   };
 
   function resetMode() {
+    // Invalidate asynchronous mode/POST callbacks belonging to the old mode.
+    mode.generation += 1;
+    hoverPathToken += 1;
+    clearTimeout(hoverTimer);
+    hoverTimer = null;
     mode.kind = 'idle';
     mode.entityUid = null;
     mode.action = null;
     mode.opts = {};
     mode.source = null;
     mode.path = null;
+    mode.pathColors = null;
+    mode.pathTerrain = null;
+    mode.fallback = null;
+    mode.lastMoveRequest = null;
+    mode.reachable = true;
+    mode.canMove = true;
+    // A reset cannot unlock a newer movement POST. The request owner clears
+    // the lock in its own finally block.
+    if (!activeMovePost) mode.moveInFlight = false;
     mode.targetSquares = null;
     mode.waypoints = [];
     mode.hover = null;
@@ -482,24 +523,51 @@ async function main() {
   function fullMovePath(segment) {
     if (!Array.isArray(segment) || !segment.length) return null;
     const tail = segment.map(([x, y]) => [Number(x), Number(y)]);
-    if (!mode.waypoints.length) return tail;
-    return mode.waypoints.slice(0, -1).concat(tail);
+    return joinPathSegment(mode.waypoints, tail);
+  }
+
+  function renderMoveFallback() {
+    const fallback = mode.fallback;
+    if (fallback?.path?.length > 1) {
+      scene.setPath(fallback.path, fallback.terrainInfo, fallback.colors);
+    } else {
+      scene.setPath(null);
+    }
   }
 
   // Q key: fix the current hover square as a waypoint and path from there,
   // mirroring the 2D movement mode's pivot-point behaviour.
   function commitWaypoint() {
     if (mode.kind !== 'move' || !mode.source || !mode.path || !mode.hover) return;
+    if (mode.reachable === false || mode.canMove === false) {
+      setStatus('Not enough movement for this path. Dash or choose a nearer square.');
+      return;
+    }
     if (mode.hover.x === mode.source.x && mode.hover.y === mode.source.y) return;
-    // Same convention as the 2D accumulatedPath: raw concat (the shared
-    // pivot square is de-duplicated server-side).
-    mode.waypoints = mode.waypoints.concat(
-      mode.path.map(([x, y]) => [Number(x), Number(y)]),
-    );
+    mode.generation += 1;
+    hoverPathToken += 1;
+    clearTimeout(hoverTimer);
+    hoverTimer = null;
+    // Store the complete route, not just the latest segment. Otherwise the
+    // second and later Q pivots duplicate the shared square.
+    const committedPath = fullMovePath(mode.path);
+    mode.waypoints = committedPath || mode.waypoints;
+    // Keep the prior full-route metadata for invalid-hover fallback rendering;
+    // a later valid /path response will replace it with route-indexed metadata.
+    mode.fallback = mode.waypoints.length > 1 ? {
+      path: mode.waypoints.map((point) => point.slice()),
+      terrainInfo: mode.pathTerrain,
+      colors: mode.pathColors,
+    } : null;
     mode.source = { x: mode.hover.x, y: mode.hover.y, entityUid: mode.source.entityUid };
     mode.path = null;
+    mode.pathColors = null;
+    mode.pathTerrain = null;
+    mode.lastMoveRequest = null;
+    mode.reachable = true;
+    mode.canMove = true;
     mode.hover = null;
-    scene.setPath(null);
+    renderMoveFallback();
     setStatus('Waypoint added · hover a destination to continue');
   }
 
@@ -508,9 +576,12 @@ async function main() {
   // Disabled during battle, matching 2D's initiative-based movement gating.
   let hoverMoveTimer = null;
   let hoverMoveToken = 0;
-  let hoverMoveInFlight = false;
+  let hoverMoveInFlightKey = null;
+  let hoverMovePreviewCell = null;
+  let hoverMoveRequestedKey = '';
   let hoverMovePath = null;
   let hoverMoveTerrain = null;
+  let hoverMoveColors = null;
 
   // Hover chips come from tile fixtures (chests, doors) and from creatures
   // carrying quick-interact metadata (loot/carry on corpses, give on NPCs).
@@ -537,49 +608,63 @@ async function main() {
     return ent;
   }
 
-  function clearHoverMoveChip() {
-    clearTimeout(hoverMoveTimer);
-    hoverMoveToken += 1;
+  function clearHoverMovePreview() {
     hoverMovePath = null;
     hoverMoveTerrain = null;
+    hoverMoveColors = null;
+    hoverMovePreviewCell = null;
+  }
+
+  function clearHoverMoveChip({ resetRequest = true } = {}) {
+    clearTimeout(hoverMoveTimer);
+    hoverMoveToken += 1;
+    clearHoverMovePreview();
+    if (resetRequest) hoverMoveRequestedKey = '';
     objectHud.setMoveTarget(null);
   }
 
   function queueHoverMoveChip(grid) {
+    const requestKey = grid ? `${Number(grid.x)},${Number(grid.y)}` : '';
+    // Pointermove fires repeatedly within one square. Do not restart the
+    // debounce/request or clear a valid chip for those same-square events.
+    if (requestKey === hoverMoveRequestedKey) return;
+    hoverMoveRequestedKey = requestKey;
+    clearHoverMoveChip({ resetRequest: false });
     const actor = hoverMoveActor();
     if (
       !grid
       || !actor
       || (grid.x === actor.x && grid.y === actor.y)
       || occupantsAt(state, grid.x, grid.y).length
-    ) {
-      clearHoverMoveChip();
-      return;
-    }
-    clearTimeout(hoverMoveTimer);
+    ) return;
+
+    // Invalidate an in-flight request as soon as a new hover is queued, not
+    // when its debounce timer fires. Otherwise the old response can install a
+    // chip during the 120 ms window before the newer request starts.
+    const token = hoverMoveToken;
+    const requestedGrid = { x: grid.x, y: grid.y };
     hoverMoveTimer = setTimeout(async () => {
-      const token = ++hoverMoveToken;
       try {
-        const data = await client.getPath({ x: actor.x, y: actor.y }, grid);
+        const data = await client.getPath({ x: actor.x, y: actor.y }, requestedGrid);
         if (token !== hoverMoveToken) return;
-        if (
-          data
-          && Array.isArray(data.path)
-          && data.path.length > 1
-          && data.placeable !== false
-          && pathReaches(data.path, grid.x, grid.y)
-        ) {
-          hoverMovePath = data.path.map(([px, py]) => [Number(px), Number(py)]);
+        const fullPath = Array.isArray(data?.path)
+          ? data.path.map(([px, py]) => [Number(px), Number(py)])
+          : null;
+        const colorInfo = movementPathColorInfo(fullPath, data?.path_colors);
+        if (colorInfo.valid && movementPathReachable(data, fullPath)
+            && pathReaches(fullPath, requestedGrid.x, requestedGrid.y)) {
+          hoverMovePath = fullPath;
           hoverMoveTerrain = data.terrain_info;
-          objectHud.setMoveTarget(grid);
+          hoverMoveColors = colorInfo.colors;
+          hoverMovePreviewCell = { ...requestedGrid };
+          objectHud.setMoveTarget(requestedGrid);
         } else {
-          hoverMovePath = null;
-          hoverMoveTerrain = null;
+          clearHoverMovePreview();
           objectHud.setMoveTarget(null);
         }
       } catch (err) {
         if (token === hoverMoveToken) {
-          hoverMovePath = null;
+          clearHoverMovePreview();
           objectHud.setMoveTarget(null);
         }
       }
@@ -587,6 +672,25 @@ async function main() {
   }
 
   async function refreshMap() {
+    const refreshToken = ++hoverPathToken;
+    clearTimeout(hoverTimer);
+    hoverTimer = null;
+    const refreshRequest = mode.lastMoveRequest ? {
+      ...mode.lastMoveRequest,
+      waypoints: mode.lastMoveRequest.waypoints.map((point) => point.slice()),
+    } : null;
+    if (mode.kind === 'move') {
+      // The scene rebuild clears overlays. Do not leave a submittable path
+      // while the new map state is loading or an old GET is in flight.
+      mode.path = null;
+      mode.pathColors = null;
+      mode.pathTerrain = null;
+      mode.hover = null;
+      mode.reachable = false;
+      mode.canMove = false;
+      scene.setPath(null);
+    }
+    clearHoverMoveChip();
     try {
       const pendingIllum = illumDragging ? scene._illumination : null;
       state = await client.getMapState();
@@ -599,6 +703,24 @@ async function main() {
       objectHud.setHover(null);
       clearHoverMoveChip();
       measure.refresh();
+      if (refreshRequest && refreshToken === hoverPathToken && mode.kind === 'move') {
+        const requestToken = ++hoverPathToken;
+        mode.lastMoveRequest = {
+          ...refreshRequest,
+          pending: true,
+          done: false,
+          token: requestToken,
+        };
+        fetchMovePreview(
+          requestToken,
+          refreshRequest.source,
+          refreshRequest.grid,
+          refreshRequest.waypoints,
+          refreshRequest.requestWaypointKey,
+        );
+      } else if (mode.kind === 'move') {
+        renderMoveFallback();
+      }
       if (mapNameEl && state.map?.name) mapNameEl.textContent = state.map.name;
       const mapId = `${state.map?.background || ''}|${(state.map?.size || []).join('x')}`;
       if (mapId !== lastMapName) {
@@ -612,6 +734,7 @@ async function main() {
       setStatus('');
     } catch (err) {
       console.error(err);
+      if (mode.kind === 'move') renderMoveFallback();
       setStatus('Failed to load map');
     }
   }
@@ -800,7 +923,15 @@ async function main() {
     const source = { x: entity.x, y: entity.y, entityUid: uid };
     if (type === 'movement') {
       hideActionBar();
+      mode.generation += 1;
       mode.kind = 'move';
+      mode.path = null;
+      mode.pathColors = null;
+      mode.pathTerrain = null;
+      mode.fallback = null;
+      mode.lastMoveRequest = null;
+      mode.waypoints = [];
+      mode.hover = null;
       mode.entityUid = uid;
       mode.action = action;
       mode.opts = opts || {};
@@ -811,6 +942,7 @@ async function main() {
     }
     if (isTargetingStep(type)) {
       hideActionBar();
+      mode.generation += 1;
       mode.kind = type;
       mode.entityUid = uid;
       mode.action = action;
@@ -1060,6 +1192,55 @@ async function main() {
     }
   }
 
+  async function fetchMovePreview(
+    requestToken, requestSource, grid, requestWaypoints, requestWaypointKey,
+  ) {
+    if (!requestSource || !grid) return;
+    try {
+      const data = await client.getPath(requestSource, grid, {
+        accumulatedPath: requestWaypoints.length ? requestWaypoints : undefined,
+      });
+      const currentSourceKey = JSON.stringify(mode.source);
+      const currentWaypointKey = JSON.stringify(mode.waypoints);
+      if (
+        requestToken !== hoverPathToken
+        || mode.kind !== 'move'
+        || currentSourceKey !== JSON.stringify(requestSource)
+        || currentWaypointKey !== requestWaypointKey
+      ) return;
+      const fullPath = fullMovePath(data?.path);
+      const colorInfo = movementPathColorInfo(fullPath, data?.path_colors);
+      if (
+        data?.path && data.path.length > 1
+        && data.placeable !== false && data.can_move !== false && colorInfo.valid
+        && pathReaches(fullPath, grid.x, grid.y)
+      ) {
+        mode.path = data.path;
+        mode.pathColors = colorInfo.colors;
+        mode.pathTerrain = data.terrain_info;
+        mode.reachable = movementPathReachable(data, fullPath);
+        mode.canMove = true;
+        mode.hover = { x: grid.x, y: grid.y };
+        scene.setPath(fullPath, data.terrain_info, colorInfo.colors);
+      } else {
+        mode.path = null;
+        mode.pathColors = null;
+        mode.pathTerrain = null;
+        mode.reachable = false;
+        mode.canMove = false;
+        mode.hover = null;
+        renderMoveFallback();
+      }
+    } catch (err) {
+      if (requestToken === hoverPathToken) console.warn(err);
+    } finally {
+      if (mode.lastMoveRequest?.token === requestToken) {
+        mode.lastMoveRequest.pending = false;
+        mode.lastMoveRequest.done = true;
+      }
+    }
+  }
+
   canvas.addEventListener('pointermove', (event) => {
     if (rotateDrag) {
       const yaw = scene.rotationFromEvent(event);
@@ -1089,25 +1270,46 @@ async function main() {
         });
       }
     }
+    const requestSource = mode.kind === 'move' && mode.source
+      ? { ...mode.source }
+      : null;
+    const requestWaypoints = mode.waypoints.map((point) => point.slice());
+    const requestWaypointKey = JSON.stringify(requestWaypoints);
+    const requestKey = JSON.stringify({
+      source: requestSource,
+      waypoints: requestWaypoints,
+      grid: grid ? { x: grid.x, y: grid.y } : null,
+    });
+    if (mode.kind === 'move' && mode.lastMoveRequest?.key === requestKey
+        && (mode.lastMoveRequest.pending || mode.lastMoveRequest.done || mode.hover)) {
+      // Same-square pointermove: retain the valid preview or the in-flight
+      // request instead of invalidating it on every mouse event.
+      return;
+    }
+    const requestToken = ++hoverPathToken;
+    if (mode.kind === 'move') {
+      // A click while a new hover request is pending must not submit the old
+      // square's route.
+      mode.lastMoveRequest = {
+        key: requestKey,
+        source: requestSource,
+        grid: grid ? { x: grid.x, y: grid.y } : null,
+        waypoints: requestWaypoints,
+        requestWaypointKey,
+        pending: true,
+        done: false,
+        token: requestToken,
+      };
+      mode.hover = null;
+      mode.reachable = false;
+      mode.canMove = false;
+    }
     clearTimeout(hoverTimer);
     hoverTimer = setTimeout(async () => {
-      if (mode.kind === 'move' && mode.source) {
-        try {
-          const data = await client.getPath(mode.source, grid, {
-            accumulatedPath: mode.waypoints.length ? mode.waypoints : undefined,
-          });
-          if (data?.path && data.placeable !== false && pathReaches(data.path, grid.x, grid.y)) {
-            mode.path = data.path;
-            mode.hover = { x: grid.x, y: grid.y };
-            scene.setPath(fullMovePath(data.path), data.terrain_info);
-          } else {
-            mode.path = null;
-            mode.hover = null;
-            scene.setPath(mode.waypoints.length > 1 ? mode.waypoints : null);
-          }
-        } catch (err) {
-          console.warn(err);
-        }
+      if (mode.kind === 'move' && requestSource) {
+        fetchMovePreview(
+          requestToken, requestSource, grid, requestWaypoints, requestWaypointKey,
+        );
       } else if (mode.kind && mode.kind.startsWith('select_')) {
         try {
           const payload = {
@@ -1146,6 +1348,15 @@ async function main() {
   canvas.addEventListener('pointerleave', (event) => {
     const hud = document.getElementById('token-hud-layer');
     if (event.relatedTarget && hud?.contains(event.relatedTarget)) return;
+    if (mode.kind === 'move') {
+      hoverPathToken += 1;
+      clearTimeout(hoverTimer);
+      hoverTimer = null;
+      mode.lastMoveRequest = null;
+      mode.hover = null;
+      mode.reachable = false;
+      mode.canMove = false;
+    }
     if (mode.kind === 'idle') {
       objectHud.setHover(null);
       clearHoverMoveChip();
@@ -1200,17 +1411,56 @@ async function main() {
     }
     if (mode.kind === 'move') {
       event.preventDefault();
+      if (mode.moveInFlight) return;
       const path = mode.path;
-      if (!path) return;
-      const data = await client.postAction({
-        id: mode.entityUid,
-        action: mode.action,
-        opts: mode.opts,
-        path: fullMovePath(path),
-      });
-      resetMode();
-      if (data && data.status !== 'ok' && data.error) {
-        setStatus(data.error);
+      const fullPath = fullMovePath(path);
+      if (!fullPath || fullPath.length < 2 || !pathReaches(fullPath, grid.x, grid.y)
+          || !mode.hover || mode.hover.x !== grid.x || mode.hover.y !== grid.y) {
+        setStatus('Hover a reachable square and wait for its path preview before moving.');
+        return;
+      }
+      const colorInfo = movementPathColorInfo(fullPath, mode.pathColors);
+      const reachable = movementPathReachable({
+        reachable: mode.reachable,
+        can_move: mode.canMove,
+        placeable: true,
+        path_colors: colorInfo.colors,
+      }, fullPath);
+      if (!colorInfo.valid || !reachable) {
+        setStatus('Not enough movement for this path. Dash or choose a nearer square.');
+        return;
+      }
+      const postId = ++movePostSequence;
+      activeMovePost = postId;
+      mode.moveInFlight = true;
+      const entityUid = mode.entityUid;
+      const action = mode.action;
+      const opts = mode.opts;
+      const postGeneration = mode.generation;
+      try {
+        const data = await client.postAction({
+          id: entityUid,
+          action,
+          opts,
+          path: fullPath,
+        });
+        if (activeMovePost === postId && mode.generation === postGeneration) {
+          activeMovePost = 0;
+          resetMode();
+          if (data && data.status !== 'ok' && data.error) {
+            setStatus(data.error);
+          }
+        }
+      } catch (err) {
+        if (activeMovePost === postId && mode.generation === postGeneration) {
+          console.warn(err);
+          setStatus('Could not move to that tile.');
+        }
+      } finally {
+        if (activeMovePost === postId) {
+          activeMovePost = 0;
+          mode.moveInFlight = false;
+        }
       }
       return;
     }

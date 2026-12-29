@@ -26,6 +26,8 @@ let keyboardMovementMode = false;
 let keyboardMovementSource = null;
 let keyboardMovementPath = [];
 let keyboardMovementPivotPoints = [];
+let keyboardMovementRender = null;
+let keyboardPathRequestToken = 0;
 let globalCanvas = null;
 let globalCtx = null;
 let talkToEntityMode = false; // Flag to track when user is talking to an entity
@@ -391,15 +393,38 @@ function tryBuildLocalPathCostMapFromTiles() {
     }).length > 0;
     document.body.setAttribute('data-pov-flying', flying ? 'true' : 'false');
   }
+  const mapMetadata = document.querySelector('.map-metadata');
+  const configuredFeet = Number(
+    mapMetadata && mapMetadata.getAttribute('data-feet-per-grid'),
+  );
   localPathCostMap = PathComputeModule.PathfindingCostMap.fromTiles(tiles, {
     entity: { prone, flying },
-    feet_per_grid: 5,
+    // Tile-only exploration previews have no server snapshot. Use the grid
+    // size emitted with the map; older pages retain the 5 ft fallback.
+    feet_per_grid: configuredFeet > 0 ? configuredFeet : 5,
   });
   localPathCostMapFromSnapshot = false;
   return !!localPathCostMap;
 }
 
+function movementCostFeet(data, grids) {
+  // Movement.cost is denominated in grid units. New /path responses carry
+  // the map's actual grid size; local snapshots and older responses retain
+  // their existing 5 ft fallback.
+  const responseFeet = Number(data && data.feet_per_grid);
+  const snapshotFeet = Number(localPathCostMap && localPathCostMap.feetPerGrid);
+  const feetPer = responseFeet > 0
+    ? responseFeet
+    : (snapshotFeet > 0 ? snapshotFeet : 5);
+  return (Number(grids) || 0) * feetPer;
+}
+
 function computeLocalPathResponse(from, to, accumulatedPath) {
+  // Stack descent and explicit jump planning need the authoritative server
+  // planner, including cross-map metadata and vertical movement costs.
+  if (stackDescentModeActive()) {
+    return null;
+  }
   // Disable local preview when the entity cannot move (unconscious / speed 0).
   if (localPathCanMove === false || localPathMovementBudget === 0) {
     return null;
@@ -417,20 +442,32 @@ function computeLocalPathResponse(from, to, accumulatedPath) {
   }
   const pc = new PathComputeModule.PathCompute(localPathCostMap);
   const accumulated = accumulatedPath || [];
+  // The local cost response only accounts for the new A* segment. For a
+  // pivoted route, use the server so accumulated cost, full-route colors and
+  // terrain metadata stay aligned with the route that will be submitted.
+  if (accumulated.length) {
+    return null;
+  }
   const opts = {
     accumulated_path: accumulated,
     available_movement_cost: localPathMovementBudget,
   };
   let path = pc.computePath(from.x, from.y, to.x, to.y, opts);
-  const reached =
+  const pathReachesDestination = () => (
     path &&
     path.length > 0 &&
     path[path.length - 1][0] === to.x &&
-    path[path.length - 1][1] === to.y;
+    path[path.length - 1][1] === to.y
+  );
+  let reached = pathReachesDestination();
   if (!reached) {
     path = pc.computePath(from.x, from.y, to.x, to.y, Object.assign({}, opts, { door_navigation: true }));
+    reached = pathReachesDestination();
   }
-  if (!path) {
+  // A budget-limited local result that stops short is not a complete preview.
+  // Ask the server for the uncapped route so it can color the Dash and
+  // over-budget segments instead of silently ending the arrow here.
+  if (!path || !reached) {
     return null;
   }
   const cm = localPathCostMap;
@@ -460,8 +497,8 @@ function computeLocalPathResponse(from, to, accumulatedPath) {
     return info;
   });
   // Path cost accounting must use integer GRID units to match server
-  // Movement.to_dict() and processMovementData's
-  // `(original_budget - budget) * 5` display math. A diagonal step costs
+  // Movement.to_dict() and processMovementData's grid-to-feet display math.
+  // A diagonal step costs
   // one square, the same as an orthogonal step. Elevation climb cost
   // is added separately (it is a real movement cost).
   let spentGrids = 0;
@@ -490,6 +527,7 @@ function computeLocalPathResponse(from, to, accumulatedPath) {
     placeable: true,
     terrain_info,
     can_move: true,
+    feet_per_grid: feetPer,
   };
   if (hasElevation) {
     const tIdx = cm._idx(to.x, to.y);
@@ -500,6 +538,7 @@ function computeLocalPathResponse(from, to, accumulatedPath) {
   return response;
 }
 let currentPathXhr = null;     // in-flight /path jqXHR, aborted on new hover
+let directPathRequestToken = 0; // latest WSAD/keyboard path request
 let lastHoverCoords = null;    // last (x,y) processed by movement-mode hover
 let currentPosition = null;
 let accumulatedPath = [];
@@ -512,6 +551,9 @@ let moveMode = false,
   multiTargetModeUnique = false;
 let movePath = [],
   multiTargetList = [];
+// Last complete mouse-path render, retained for pan/zoom redraws so segment
+// colors and difficult-terrain styling are not lost.
+let lastMovementPathRender = null;
 // Jump UI state for movement
 let jumpMode = false;          // toggled within movement to mark a jump segment
 let jumpStartIndex = null;     // index within movePath where jump starts (inclusive)
@@ -532,6 +574,7 @@ let pathDebounceTimer = null;
 
 function resetMouseMoveMode(options = {}) {
   const clearCanvas = options.clearCanvas !== false;
+  directPathRequestToken += 1;
   moveMode = false;
   source = null;
   accumulatedPath = [];
@@ -539,6 +582,7 @@ function resetMouseMoveMode(options = {}) {
   currentPosition = null;
   lastHoverCoords = null;
   movePath = [];
+  lastMovementPathRender = null;
   moveModeCallback = null;
   lastPathForJump = null;
   lastStackDescent = null;
@@ -723,21 +767,35 @@ function stackDescentModeActive() {
   return !!(jumpMode || ctrlHeldForDescent);
 }
 
-function stackPathRequestExtras(destX, destY) {
+function stackPathRequestExtras(destination, destY) {
   if (!stackDescentModeActive()) {
     return {};
   }
+  const destinationLess = destination == null;
+  const dest = destination && typeof destination === 'object'
+    ? destination
+    : { x: destination, y: destY };
   const extras = { allow_stack_descent: 1 };
-  const meta = document.querySelector('.map-metadata[data-stack-composite="1"]');
-  const baseMap = meta && meta.getAttribute('data-stack-base-map');
-  if (baseMap) {
-    extras.to_map = baseMap;
+  // Ordinary overlay tiles use overlay-local coordinates. Only an explicit
+  // peek/underlay/base destination opts into the base map; never reinterpret
+  // an overlay-local coordinate as a base-map coordinate. Destination-less
+  // keyboard requests retain the old base-map default.
+  if (dest.toMap) {
+    extras.to_map = dest.toMap;
+  } else if (destinationLess) {
+    const baseMap = stackBaseMapName();
+    if (baseMap) extras.to_map = baseMap;
   }
-  if (destX != null && destY != null) {
-    extras['to[x]'] = destX;
-    extras['to[y]'] = destY;
+  if (dest.x != null && dest.y != null) {
+    extras['to[x]'] = dest.x;
+    extras['to[y]'] = dest.y;
   }
   return extras;
+}
+
+function stackBaseMapName() {
+  const meta = document.querySelector('.map-metadata[data-stack-composite="1"]');
+  return meta && meta.getAttribute('data-stack-base-map');
 }
 
 function resolveStackMovementDest($tile) {
@@ -749,17 +807,19 @@ function resolveStackMovementDest($tile) {
   const descentY = $tile.data('descent-target-y');
   const worldX = $tile.data('world-x');
   const worldY = $tile.data('world-y');
+  const toMap = stackBaseMapName() || undefined;
 
   if (stackDescentModeActive() && (isPeek || !inOverlay)) {
     if (descentX !== undefined && descentY !== undefined) {
-      return { x: Number(descentX), y: Number(descentY), localX, localY };
+      return { x: Number(descentX), y: Number(descentY), localX, localY, toMap };
     }
     if (!inOverlay || $tile.hasClass('map-stack-underlay-tile')) {
       const wx = worldX !== undefined ? Number(worldX) : localX;
       const wy = worldY !== undefined ? Number(worldY) : localY;
-      return { x: wx, y: wy, localX, localY };
+      return { x: wx, y: wy, localX, localY, toMap };
     }
   }
+  // A normal overlay destination remains in its own map's local coordinates.
   return { x: localX, y: localY, localX, localY };
 }
 
@@ -784,6 +844,11 @@ function resolveStackTargetCoords($tile) {
 
 /** Map-local coords for movement/path APIs (not peek-through descent targets). */
 function resolveStackPathCoords($tile) {
+  if (stackDescentModeActive()) {
+    // In descent mode the destination may explicitly be on the base map;
+    // retain that coordinate space and its map name for the request.
+    return resolveStackMovementDest($tile);
+  }
   if (Utils.pathCoordsFromTile) {
     const coords = Utils.pathCoordsFromTile($tile);
     if (coords) {
@@ -924,7 +989,7 @@ function resolveMoveQuickActionPathToTile($tile, done) {
     return;
   }
 
-  const cacheKey = `quick-${povUid}-${from.x}-${from.y}-${to.x}-${to.y}-${stackDescentModeActive() ? 'sd' : 'n'}`;
+  const cacheKey = `quick-${povUid}-${from.x}-${from.y}-${to.x}-${to.y}-${to.toMap || ''}-${stackDescentModeActive() ? 'sd' : 'n'}`;
   if (move_path_cache[cacheKey]) {
     done(move_path_cache[cacheKey]);
     return;
@@ -945,15 +1010,17 @@ function resolveMoveQuickActionPathToTile($tile, done) {
       from,
       to,
       accumulatedPath: null,
-    }, stackPathRequestExtras(to.x, to.y)),
+    }, stackPathRequestExtras(to)),
     success: (data) => {
       moveQuickActionPathRequest = null;
-      if (data && data.path && data.placeable !== false && pathReachesTile(data.path, to.x, to.y)) {
+      if (data && data.path && data.placeable !== false && data.reachable !== false && pathReachesTile(data.path, to.x, to.y)) {
         setMovePathCache(cacheKey, data);
         done(data);
         return;
       }
-      done(null);
+      // Pass the response through so executeMoveQuickAction can distinguish
+      // an over-budget/Dash route from a genuinely invalid destination.
+      done(data || null);
     },
     error: (jqXHR, textStatus) => {
       moveQuickActionPathRequest = null;
@@ -1007,7 +1074,8 @@ function renderMoveQuickAction($tile) {
     if (!$tile.is(':hover')) {
       return;
     }
-    if (!data || !Array.isArray(data.path) || data.path.length <= 1) {
+    if (!data || !Array.isArray(data.path) || data.path.length <= 1
+        || data.reachable === false || data.can_move === false) {
       hideMoveQuickActionLayer($tile);
       return;
     }
@@ -1042,9 +1110,11 @@ function executeMoveQuickAction(btn) {
   };
 
   resolveMoveQuickActionPathToTile($tile, (data) => {
-    if (!data || !Array.isArray(data.path) || data.path.length <= 1) {
+    if (!data || !Array.isArray(data.path) || data.path.length <= 1 || data.reachable === false) {
       if (typeof Utils !== 'undefined' && Utils.showToast) {
-        Utils.showToast('Cannot move to that tile from here.');
+        Utils.showToast(data && data.reachable === false
+          ? 'Not enough movement for this path. Dash or choose a nearer square.'
+          : 'Cannot move to that tile from here.');
       }
       finish();
       return;
@@ -1173,14 +1243,14 @@ function fetchPathToTile(from, to, callback) {
   }
   // Coalesce duplicate in-flight requests: build a key from from/to coordinates
   // so that simultaneous callers share a single XHR.
-  const coalesceKey = `${from.x},${from.y}→${to.x},${to.y}`;
+  const coalesceKey = `${from.x},${from.y}→${to.x},${to.y}:${to.toMap || ''}:${stackDescentModeActive() ? 'sd' : 'n'}`;
   const existing = _pathRequestCoalesce.get(coalesceKey);
   if (existing && typeof existing.done === 'function') {
     // Share the in-flight XHR; attach this caller's callbacks.
     const sharedXhr = existing;
     sharedXhr
       .done((data) => {
-        if (data && data.path && data.placeable !== false && pathReachesTile(data.path, to.x, to.y)) {
+        if (data && data.path && data.placeable !== false && data.reachable !== false && pathReachesTile(data.path, to.x, to.y)) {
           callback(data.path);
         } else {
           callback(null);
@@ -1197,10 +1267,10 @@ function fetchPathToTile(from, to, callback) {
       from,
       to,
       accumulatedPath: null,
-    }, stackPathRequestExtras(to.x, to.y)),
+    }, stackPathRequestExtras(to)),
     success: (data) => {
       _pathRequestCoalesce.delete(coalesceKey);
-      if (data && data.path && data.placeable !== false && pathReachesTile(data.path, to.x, to.y)) {
+      if (data && data.path && data.placeable !== false && data.reachable !== false && pathReachesTile(data.path, to.x, to.y)) {
         callback(data.path);
       } else {
         callback(null);
@@ -1666,13 +1736,79 @@ function setStackTargetPointerEvents(active) {
   }
 }
 
+function joinMovementPathSegment(accumulatedPath, segment) {
+  const base = Array.isArray(accumulatedPath) ? accumulatedPath.slice() : [];
+  const tail = Array.isArray(segment) ? segment.slice() : [];
+  if (!base.length) return tail;
+  if (!tail.length) return base;
+  const pivot = base[base.length - 1];
+  const start = tail[0];
+  // A new A* segment starts at the last accumulated square. Remove only that
+  // shared pivot; preserve any other repeated squares in a legitimate route.
+  if (Number(pivot[0]) === Number(start[0]) && Number(pivot[1]) === Number(start[1])) {
+    base.pop();
+  }
+  return base.concat(tail);
+}
+
 function movementPathDrawOptions(data) {
-  const opts = { suppressArrow: jumpMode };
+  const opts = {
+    suppressArrow: jumpMode,
+    // Server responses include one status per segment for the full route
+    // (including accumulated waypoints): normal, dash, or unreachable.
+    pathColors: data && Array.isArray(data.path_colors) ? data.path_colors : null,
+  };
   if (data && data.stack_descent) {
     opts.stackDescent = data.stack_descent;
     opts.basePath = data.stack_descent.base_path;
+    opts.basePathColors = Array.isArray(data.base_path_colors)
+      ? data.base_path_colors
+      : null;
+    opts.baseTerrainInfo = Array.isArray(data.base_terrain_info)
+      ? data.base_terrain_info
+      : null;
   }
   return opts;
+}
+
+function movementPathSubmissionBlocked(coordsx, coordsy) {
+  const path = Array.isArray(movePath) ? movePath : [];
+  const current = currentPosition;
+  const hasClickedDestination = Number.isFinite(coordsx) && Number.isFinite(coordsy);
+  const expected = hasClickedDestination
+    ? { x: Number(coordsx), y: Number(coordsy) }
+    : (current && Number.isFinite(Number(current.x)) && Number.isFinite(Number(current.y))
+      ? { x: Number(current.x), y: Number(current.y) }
+      : null);
+  const stackDescent = current && current.stackDescent;
+  let destinationMatches = false;
+  if (expected && stackDescent) {
+    // A descent submits the overlay path plus stack_descent metadata. Its
+    // final destination is the last square of base_path, not the overlay tail.
+    const basePath = Array.isArray(stackDescent.base_path) ? stackDescent.base_path : [];
+    const baseLast = basePath.length ? basePath[basePath.length - 1] : null;
+    destinationMatches = !!baseLast
+      && Number(baseLast[0]) === expected.x && Number(baseLast[1]) === expected.y
+      && Number(current.x) === expected.x && Number(current.y) === expected.y;
+  } else if (expected) {
+    const last = path.length ? path[path.length - 1] : null;
+    destinationMatches = !!last
+      && Number(last[0]) === expected.x && Number(last[1]) === expected.y
+      && (!current || (Number(current.x) === expected.x && Number(current.y) === expected.y));
+  }
+  const unreachable = current && (
+    current.reachable === false || current.can_move === false || current.placeable === false
+  );
+  if (!current || unreachable || (!stackDescent && path.length < 2) || !destinationMatches) {
+    if (typeof showMapToast === 'function') {
+      const message = unreachable
+        ? 'Not enough movement for this path. Dash or end the move here.'
+        : 'Hover a reachable square and wait for its path preview before moving.';
+      showMapToast(message, null, null, 3000);
+    }
+    return true;
+  }
+  return false;
 }
 
 // Elevation summary for the movement hover tooltip (from /path terrain_info
@@ -6801,6 +6937,8 @@ function handleKeyboardMovement(key, entity_uid, coordsx, coordsy) {
     keyboardMovementSource = { x: coordsx, y: coordsy };
     keyboardMovementPath = [];
     keyboardMovementPivotPoints = [];
+    keyboardMovementRender = null;
+    keyboardPathRequestToken += 1;
     moveMode = false; // Disable mouse-based movement
     globalCtx.clearRect(0, 0, globalCanvas.width, globalCanvas.height);
   }
@@ -6854,38 +6992,65 @@ function handleKeyboardMovement(key, entity_uid, coordsx, coordsy) {
       } else {
         keyboardMovementSource = { x: coordsx, y: coordsy };
       }
-      // Redraw the path
+      // The remaining route needs a fresh server budget/color calculation;
+      // do not leave stale render metadata available for submission.
+      keyboardMovementRender = null;
+      keyboardPathRequestToken += 1;
       Utils.drawMovementPath(globalCtx, keyboardMovementPath, 0, true, null);
       return;
     }
   }
 
-  // Check if the new position is valid
+  // Check if the new position is valid. The server returns the complete route
+  // and colors even when the current movement budget is insufficient, so a
+  // yellow/red preview can be rendered without making it submittable.
+  const requestToken = ++keyboardPathRequestToken;
+  const requestAccumulated = keyboardMovementPath.length > 0
+    ? JSON.stringify(keyboardMovementPath)
+    : null;
   Utils.ajaxGet(
     "/path",
     {
       from: keyboardMovementSource,
       to: { x: newX, y: newY },
-      accumulatedPath: keyboardMovementPath.length > 0 ? JSON.stringify(keyboardMovementPath) : null
+      accumulatedPath: requestAccumulated
     },
     (data) => {
+      if (requestToken !== keyboardPathRequestToken) return;
       console.log("Path check response:", data);
-      if (data.cost.budget >= 0 && data.path) {
-        // Update source position
+      const completePreview = data && data.path && data.cost
+        && (Number(data.cost.budget) >= 0 || Array.isArray(data.path_colors));
+      if (completePreview && data.can_move !== false && data.placeable !== false
+          && pathReachesTile(data.path, newX, newY)) {
+        keyboardMovementPath = joinMovementPathSegment(keyboardMovementPath, data.path);
         keyboardMovementSource = { x: newX, y: newY };
-
-        // Add to path
-        if (keyboardMovementPath.length > 0) {
-          keyboardMovementPath.pop();
-        }
-        keyboardMovementPath = [...keyboardMovementPath, ...data.path];
-
+        const drawOptions = movementPathDrawOptions(data);
+        const availableCost = data.cost.original_budget != null && data.cost.budget != null
+          ? movementCostFeet(data, data.cost.original_budget - data.cost.budget)
+          : data.cost.budget;
+        keyboardMovementRender = {
+          path: keyboardMovementPath,
+          availableCost,
+          placeable: data.placeable !== false,
+          terrainInfo: data.terrain_info,
+          options: drawOptions,
+          reachable: data.reachable !== false,
+          canMove: data.can_move !== false,
+        };
         console.log("Updated path:", keyboardMovementPath);
-
-        // Draw the path
-        Utils.drawMovementPath(globalCtx, keyboardMovementPath, data.cost.budget, data.placeable, data.terrain_info);
+        Utils.drawMovementPath(
+          globalCtx,
+          keyboardMovementPath,
+          availableCost,
+          data.placeable,
+          data.terrain_info,
+          drawOptions,
+        );
       } else {
-        console.log("Invalid move - path not available or budget exceeded");
+        console.log("Invalid move - path not available or entity cannot move");
+        keyboardMovementPath = [];
+        keyboardMovementRender = null;
+        if (globalCtx && globalCanvas) globalCtx.clearRect(0, 0, globalCanvas.width, globalCanvas.height);
       }
     }
   );
@@ -6893,6 +7058,23 @@ function handleKeyboardMovement(key, entity_uid, coordsx, coordsy) {
 
 function executeKeyboardMovement(entity_uid, action, opts) {
   console.log("Executing keyboard movement");
+  const render = keyboardMovementRender;
+  const path = render && Array.isArray(render.path) ? render.path : [];
+  if (!render || path.length < 2 || render.reachable === false || render.canMove === false
+      || render.placeable === false || !keyboardMovementSource
+      || !pathReachesTile(path, keyboardMovementSource.x, keyboardMovementSource.y)) {
+    if (typeof showMapToast === 'function') {
+      showMapToast(
+        render && (render.reachable === false || render.canMove === false)
+          ? 'Not enough movement for this path. Dash or choose a nearer square.'
+          : 'Hover a reachable square and wait for its path preview before moving.',
+        null,
+        null,
+        3000,
+      );
+    }
+    return;
+  }
   ajaxPost(
     "/action",
     {
@@ -6902,7 +7084,8 @@ function executeKeyboardMovement(entity_uid, action, opts) {
         action_type: "move",
         source: entity_uid
       },
-      path: keyboardMovementPath
+      path,
+      stack_descent: (render.options && render.options.stackDescent) || null
     },
     (data) => {
       console.log("Movement executed:", data);
@@ -7144,6 +7327,8 @@ function resetKeyboardMovement() {
   keyboardMovementSource = null;
   keyboardMovementPath = [];
   keyboardMovementPivotPoints = [];
+  keyboardMovementRender = null;
+  keyboardPathRequestToken += 1;
   globalCtx.clearRect(0, 0, globalCanvas.width, globalCanvas.height);
 }
 
@@ -7190,9 +7375,17 @@ function handleDirectWSADMovement(event) {
 
     // Store the movement callback that will be called when the user commits (via Space/Enter)
     moveModeCallback = (path) => {
+      directPathRequestToken += 1;
       ajaxPost(
         "/action",
-        { id: entity_uid, action: "MoveAction", opts: {}, path, manual_jump: null },
+        {
+          id: entity_uid,
+          action: "MoveAction",
+          opts: {},
+          path,
+          manual_jump: null,
+          stack_descent: lastStackDescent || null,
+        },
         (data) => {
           console.log("Direct WSAD movement executed:", data);
           noteMoveActionCompleted(entity_uid, data);
@@ -7211,6 +7404,7 @@ function handleDirectWSADMovement(event) {
   // If we're now in moveMode, handle the directional input
   if (moveMode && source) {
     event.preventDefault(); // Prevent page scrolling
+    const requestToken = ++directPathRequestToken;
 
     const currentStep = movePath.length > 0 ? movePath[movePath.length - 1] : [source.x, source.y];
     let newX = currentStep[0];
@@ -7237,19 +7431,26 @@ function handleDirectWSADMovement(event) {
     }
 
     // Fetch and validate the path
-    const cacheKey = `${source.x}-${source.y}-${newX}-${newY}-${pivotPoints.join("-")}`;
+    const cacheKey = `${source.x}-${source.y}-${newX}-${newY}-${JSON.stringify(accumulatedPath)}-${stackDescentModeActive() ? 'sd' : 'n'}`;
 
     const applyMovementData = (data) => {
-      if (!data || !data.cost || data.cost.budget < 0) {
+      if (!data || !data.cost || (data.cost.budget < 0 && !Array.isArray(data.path_colors))) {
         console.log("Invalid move via WSAD - path not available or budget exceeded");
+        movePath = [];
+        currentPosition = null;
+        lastPathForJump = null;
+        lastStackDescent = null;
+        lastMovementPathRender = null;
         return;
       }
-      if (!data.path) {
+      if (!Array.isArray(data.path) || data.path.length === 0) {
         // Blocked step (wall, intraversable, or over budget): clear the
         // previous preview and mark the target square with a red X.
         movePath = [];
         currentPosition = null;
         lastPathForJump = null;
+        lastStackDescent = null;
+        lastMovementPathRender = null;
         if (globalCtx && globalCanvas && typeof Utils !== 'undefined' && Utils.tileCenterForGrid) {
           globalCtx.clearRect(0, 0, globalCanvas.width, globalCanvas.height);
           const center = Utils.tileCenterForGrid(newX, newY);
@@ -7268,16 +7469,29 @@ function handleDirectWSADMovement(event) {
         return;
       }
 
-      const available_cost = (data.cost.original_budget - data.cost.budget) * 5;
+      const available_cost = movementCostFeet(data, data.cost.original_budget - data.cost.budget);
       currentPosition = {
         x: newX,
         y: newY,
         cost: available_cost,
-        path: data.path
+        path: data.path,
+        reachable: data.reachable !== false,
+        can_move: data.can_move !== false,
+        placeable: data.placeable !== false,
+        stackDescent: data.stack_descent || null,
       };
       lastPathForJump = data.path;
-      movePath = data.path;
-      Utils.drawMovementPath(globalCtx, movePath, available_cost, data.placeable, data.terrain_info);
+      lastStackDescent = data.stack_descent || null;
+      movePath = joinMovementPathSegment(accumulatedPath, data.path);
+      const drawOptions = movementPathDrawOptions(data);
+      lastMovementPathRender = {
+        path: movePath,
+        availableCost: available_cost,
+        placeable: data.placeable,
+        terrainInfo: data.terrain_info,
+        options: drawOptions,
+      };
+      Utils.drawMovementPath(globalCtx, movePath, available_cost, data.placeable, data.terrain_info, drawOptions);
     };
 
     const makePathRequest = () => {
@@ -7299,6 +7513,7 @@ function handleDirectWSADMovement(event) {
           accumulatedPath: accumulatedPath.length > 0 ? JSON.stringify(accumulatedPath) : null
         }, stackPathRequestExtras()),
         (data) => {
+          if (requestToken !== directPathRequestToken) return;
           console.log("WSAD path check response:", data);
           move_path_cache[cacheKey] = data;
           applyMovementData(data);
@@ -7362,13 +7577,38 @@ function redrawMovementPathOverlay() {
   // Keyboard movement mode
   if (typeof keyboardMovementMode !== 'undefined' && keyboardMovementMode &&
       typeof keyboardMovementPath !== 'undefined' && keyboardMovementPath && keyboardMovementPath.length > 0) {
-    Utils.drawMovementPath(globalCtx, keyboardMovementPath, 0, true, null);
+    if (keyboardMovementRender) {
+      const render = keyboardMovementRender;
+      Utils.drawMovementPath(
+        globalCtx,
+        render.path,
+        render.availableCost,
+        render.placeable,
+        render.terrainInfo,
+        render.options,
+      );
+    } else {
+      Utils.drawMovementPath(globalCtx, keyboardMovementPath, 0, true, null);
+    }
     return;
   }
-  // Mouse-based movement mode
+  // Mouse-based movement mode. Reuse the complete render payload so Dash /
+  // over-budget colors and terrain styling survive viewport redraws.
   if (typeof moveMode !== 'undefined' && moveMode &&
       typeof movePath !== 'undefined' && movePath && movePath.length > 0) {
-    Utils.drawMovementPath(globalCtx, movePath, 0, true, null);
+    if (lastMovementPathRender) {
+      const render = lastMovementPathRender;
+      Utils.drawMovementPath(
+        globalCtx,
+        render.path,
+        render.availableCost,
+        render.placeable,
+        render.terrainInfo,
+        render.options,
+      );
+    } else {
+      Utils.drawMovementPath(globalCtx, movePath, 0, true, null);
+    }
   }
 }
 
@@ -8885,6 +9125,7 @@ $(document).ready(() => {
       }
     } else if (moveMode) {
       if (coordsx !== source.x || coordsy !== source.y) {
+        if (movementPathSubmissionBlocked(coordsx, coordsy)) return;
         moveMode = false;
         clearMovePathCache();
         globalCtx.clearRect(0, 0, globalCanvas.width, globalCanvas.height);
@@ -9255,12 +9496,13 @@ $(document).ready(() => {
       if (!$btn.is(':hover')) {
         return;
       }
-      if (!data || !data.path || data.path.length <= 1) {
+      if (!data || !data.path || data.path.length <= 1
+          || data.reachable === false || data.can_move === false) {
         return;
       }
       moveQuickActionPreviewActive = true;
       const availableCost = data.cost && data.cost.original_budget != null && data.cost.budget != null
-        ? (data.cost.original_budget - data.cost.budget) * 5
+        ? movementCostFeet(data, data.cost.original_budget - data.cost.budget)
         : 0;
       Utils.drawMovementPath(
         globalCtx,
@@ -9357,22 +9599,38 @@ $(document).ready(() => {
         if (!localPathCostMap) {
           loadLocalPathCostMap(source, function () {});
         }
-        const cacheKey = `${source.x}-${source.y}-${pathDestX}-${pathDestY}-${pivotPoints.join("-")}-${stackDescentModeActive() ? 'sd' : 'n'}`;
+        const cacheKey = `${source.x}-${source.y}-${pathDestX}-${pathDestY}-${moveDest.toMap || ''}-${JSON.stringify(accumulatedPath)}-${stackDescentModeActive() ? 'sd' : 'n'}`;
 
         // Function to process and draw movement path
         const processMovementData = (data) => {
-          if (!data || !data.cost) return;
-          if (data.can_move === false) return;
-          if (data.cost.budget < 0) return;
+          if (!data || !data.cost || data.can_move === false) {
+            // Never leave an older route available for submission after an
+            // invalid or physically immobile response.
+            movePath = [];
+            currentPosition = null;
+            lastPathForJump = null;
+            lastStackDescent = null;
+            lastMovementPathRender = null;
+            if (globalCtx && globalCanvas) {
+              globalCtx.clearRect(0, 0, globalCanvas.width, globalCanvas.height);
+            }
+            return;
+          }
+          // Older servers only returned a budget-trimmed path. New servers
+          // return the full route plus path_colors, so a negative remaining
+          // budget is a rendering state rather than a reason to discard it.
+          if (data.cost.budget < 0 && !Array.isArray(data.path_colors)) return;
 
-          const available_cost = (data.cost.original_budget - data.cost.budget) * 5;
-          if (!data.path) {
+          const available_cost = movementCostFeet(data, data.cost.original_budget - data.cost.budget);
+          if (!Array.isArray(data.path) || data.path.length === 0) {
             // No path to this square (intraversable or out of movement budget):
             // clear any previous path preview and mark the destination with a
             // red X so the hover state always reflects the hovered square.
             movePath = [];
             currentPosition = null;
             lastPathForJump = null;
+            lastStackDescent = null;
+            lastMovementPathRender = null;
             if (globalCtx && globalCanvas && typeof Utils !== 'undefined' && Utils.tileCenterForGrid) {
               globalCtx.clearRect(0, 0, globalCanvas.width, globalCanvas.height);
               // Grid-based center in the same coordinate space as the movement
@@ -9397,11 +9655,9 @@ $(document).ready(() => {
             return;
           }
           if (data.path) {
-            // Create a new movement path starting with accumulated path
-            movePath = [...accumulatedPath];
-            if (accumulatedPath.length > 0) {
-              movePath.pop();
-            }
+            // Join the new A* segment to the accumulated route, removing only
+            // their shared pivot square. path_colors describes this full path.
+            movePath = joinMovementPathSegment(accumulatedPath, data.path);
 
             // Store current position for potential pivot points
             currentPosition = {
@@ -9410,21 +9666,33 @@ $(document).ready(() => {
               localX: coordsx,
               localY: coordsy,
               cost: available_cost,
-              path: data.path
+              path: data.path,
+              reachable: data.reachable !== false,
+              can_move: data.can_move !== false,
+              placeable: data.placeable !== false,
+              stackDescent: data.stack_descent || null,
             };
             lastPathForJump = data.path;
             lastStackDescent = data.stack_descent || null;
 
-            // Add the new path segment to the movement path
-            movePath = [...movePath, ...data.path];
+            // movePath already contains the complete joined route; do not
+            // append the new A* segment a second time.
             // Draw the complete path; if jumpMode, suppress base arrow to avoid double arrows
+            const drawOptions = movementPathDrawOptions(data);
+            lastMovementPathRender = {
+              path: movePath,
+              availableCost: available_cost,
+              placeable: data.placeable,
+              terrainInfo: data.terrain_info,
+              options: drawOptions,
+            };
             Utils.drawMovementPath(
               globalCtx,
               movePath,
               available_cost,
               data.placeable,
               data.terrain_info,
-              movementPathDrawOptions(data)
+              drawOptions
             );
 
             if (data.stack_descent && data.stack_descent.label) {
@@ -9485,7 +9753,13 @@ $(document).ready(() => {
           // attack targeting hover. The original 50ms caused 15+ requests per turn
           // because mouseover events fire rapidly as the cursor moves over tile
           // children (sprites, tooltips, etc.).
-          const pendingDest = { x: pathDestX, y: pathDestY, localX: coordsx, localY: coordsy };
+          const pendingDest = {
+            x: pathDestX,
+            y: pathDestY,
+            localX: coordsx,
+            localY: coordsy,
+            toMap: moveDest.toMap || '',
+          };
           pathDebounceTimer = setTimeout(() => {
             pathDebounceTimer = null;
             if (!moveMode || !source) {
@@ -9520,8 +9794,16 @@ $(document).ready(() => {
                 from: source,
                 to: { x: pendingDest.x, y: pendingDest.y },
                 accumulatedPath: accumulatedPath.length > 0 ? JSON.stringify(accumulatedPath) : null
-              }, stackPathRequestExtras(pendingDest.x, pendingDest.y)),
+              }, stackPathRequestExtras(pendingDest)),
               success: (data) => {
+                // A pivot, map-mode change, or source reset may have happened
+                // while this request was in flight. Never render that stale
+                // response into the newer route.
+                const currentToMap = stackDescentModeActive() ? (pendingDest.toMap || '') : '';
+                const currentKey = source
+                  ? `${source.x}-${source.y}-${pendingDest.x}-${pendingDest.y}-${currentToMap}-${JSON.stringify(accumulatedPath)}-${stackDescentModeActive() ? 'sd' : 'n'}`
+                  : '';
+                if (currentKey !== cacheKey) return;
                 currentPathXhr = null;
                 setMovePathCache(cacheKey, data);
                 // Update localPathCanMove from the server response so that
@@ -9650,9 +9932,19 @@ $(document).ready(() => {
         const coordsx = currentPosition.x;
         const coordsy = currentPosition.y;
         if (source.x !== coordsx || source.y !== coordsy) {
+          if (movementPathSubmissionBlocked()) return;
           pivotPoints.push([source.x, source.y]);
-          accumulatedPath = accumulatedPath.concat(currentPosition.path);
+          // movePath is the complete rendered route, including any earlier
+          // waypoints. Concatenating currentPosition.path here would duplicate
+          // the pivot on the second and later Q presses.
+          accumulatedPath = movePath.slice();
+          movePath = accumulatedPath.slice();
           source = { x: coordsx, y: coordsy };
+          currentPosition = null;
+          lastHoverCoords = null;
+          lastPathForJump = null;
+          lastStackDescent = null;
+          lastMovementPathRender = null;
         }
       }
     }
@@ -9663,9 +9955,22 @@ $(document).ready(() => {
         jumpMode = !jumpMode;
         if (!jumpMode) {
           jumpStartIndex = null;
-          // clear any jump overlay by redrawing base path
+          // Clear any jump overlay by redrawing the complete base path with
+          // its original colors and terrain styling intact.
           if (movePath && movePath.length > 1 && typeof Utils.drawMovementPath === 'function') {
-            Utils.drawMovementPath(globalCtx, movePath, currentPosition ? currentPosition.cost : 0, true, null, { suppressArrow: false });
+            if (lastMovementPathRender) {
+              const render = lastMovementPathRender;
+              Utils.drawMovementPath(
+                globalCtx,
+                render.path,
+                render.availableCost,
+                render.placeable,
+                render.terrainInfo,
+                Object.assign({}, render.options, { suppressArrow: false }),
+              );
+            } else {
+              Utils.drawMovementPath(globalCtx, movePath, currentPosition ? currentPosition.cost : 0, true, null, { suppressArrow: false });
+            }
             $(".tile").css("border", "none");
           }
         } else {
@@ -14291,6 +14596,7 @@ function makeFloatingWindowsDraggable() {
     // Handle Space / Enter to commit movement
     if ((key === ' ' || key === 'Enter' || key === 'Spacebar') && moveMode) {
       event.preventDefault();
+      if (movementPathSubmissionBlocked()) return;
       moveMode = false;
       clearMovePathCache();
       globalCtx.clearRect(0, 0, globalCanvas.width, globalCanvas.height);

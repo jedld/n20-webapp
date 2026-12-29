@@ -35,7 +35,9 @@ def test_exploration_long_path_cost_stays_non_negative():
     assert len(path) - 1 > pc.speed() // battle_map.feet_per_grid
 
     legacy = battle_map.movement_cost(pc, path, battle=None)
-    assert legacy.budget < 0
+    # Rejected steps restore the pre-step budget instead of leaving a
+    # negative remaining pool; the accepted-step cost is what matters.
+    assert legacy.budget >= 0
 
     cost = _path_response_movement_cost(
         battle_map, pc, path, battle=None, can_move=True, exploration=True

@@ -562,9 +562,18 @@
       { from: { x: source.x, y: source.y }, to: { x: targetX, y: targetY } },
       function (data) {
         var path = data && data.path;
-        if (!path || !path.length || data.placeable === false) {
+        var last = path && path.length ? path[path.length - 1] : null;
+        var destinationMatches = last
+          && Number(last[0]) === Number(targetX)
+          && Number(last[1]) === Number(targetY);
+        var overBudget = data && data.cost && Number(data.cost.budget) < 0;
+        if (!path || !path.length || !destinationMatches
+            || data.placeable === false || data.reachable === false
+            || data.can_move === false || overBudget) {
           state.inFlightMove = false;
-          toast('No path to that spot.');
+          toast(data && (data.reachable === false || data.can_move === false || overBudget)
+            ? 'Not enough movement for this path. Dash or choose a nearer square.'
+            : 'No path to that spot.');
           return;
         }
         var onSuccess = function (resp) {

@@ -2324,15 +2324,6 @@
     "rule": "/party/sidekick_follow"
   },
   {
-    "endpoint": "compute_path",
-    "methods": [
-      "GET",
-      "HEAD",
-      "OPTIONS"
-    ],
-    "rule": "/path"
-  },
-  {
     "endpoint": "navigation.compute_path",
     "methods": [
       "GET",
@@ -2343,15 +2334,6 @@
   },
   {
     "endpoint": "navigation.path_cost_map",
-    "methods": [
-      "GET",
-      "HEAD",
-      "OPTIONS"
-    ],
-    "rule": "/path/cost_map"
-  },
-  {
-    "endpoint": "path_cost_map",
     "methods": [
       "GET",
       "HEAD",

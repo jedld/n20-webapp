@@ -80,12 +80,36 @@ describe('N20LogRender', () => {
     const tip = document.querySelector('#log-tooltip');
     expect(tip).not.toBeNull();
     expect(tip.style.display).not.toBe('none');
-    expect(tip.textContent).toContain('d20(15) + 5');
-    expect(tip.textContent).toContain('20');
+    expect(el.textContent).toBe('20');
+    expect(tip.textContent).toContain('d20(15) + 5 = 20');
     expect(tip.textContent).toContain('17');
     expect(tip.textContent).toContain('Critical');
     $(el).trigger('mouseout');
     expect(tip.style.display).toBe('none');
+  });
+
+  test('appendEntry compacts a legacy roll span and drops a duplicate damage total', () => {
+    N20LogRender.appendEntry('#console', {
+      html: 'Goblin took <span class="log-roll" data-roll=\'{"expr":"2d8(3,5) + 3","total":11,"kind":"damage"}\'>2d8(3,5) + 3</span> = 11 slashing damage.',
+    });
+    const el = document.querySelector('.log-roll');
+    expect(el.textContent).toBe('11');
+    expect($('#console p').text()).toContain('Goblin took 11 slashing damage.');
+    expect($('#console p').text()).not.toContain('= 11');
+  });
+
+  test('enhance compacts server-rendered history rolls to the total', () => {
+    $('#console').html(
+      '<p class="log-line"><span class="log-body">hits with attack roll ' +
+      '<span class="log-roll" data-roll=\'{"expr":"d20(15* | 18) + 10","total":25,"kind":"attack"}\'>' +
+      'd20(15* | 18) + 10 = 25</span>.</span></p>'
+    );
+    N20LogRender.enhance('#console');
+    const el = document.querySelector('.log-roll');
+    expect(el.textContent).toBe('25');
+    $(el).trigger('mouseover', { clientX: 10, clientY: 10 });
+    expect(document.querySelector('#log-tooltip').textContent)
+      .toContain('d20(15* | 18) + 10 = 25');
   });
 
   test('spell tooltip shows the description', () => {
