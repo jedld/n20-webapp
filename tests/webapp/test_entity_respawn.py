@@ -156,3 +156,60 @@ def test_ensure_user_entities_spawned_logs_missing_assignment_once(monkeypatch):
 
     assert len(warnings) == 1
     assert 'materialize_failed entity=shorvalu user=shorvalu' in warnings[0]
+
+
+def test_ensure_user_entities_spawned_leaves_adopted_placed_entity_alone(monkeypatch):
+    """An adopted alias entity already on a map is not placed a second time."""
+    manager = FakeManager()
+    registry = GameEntityRegistry(manager)
+    battle_map = manager.maps['town_market']
+    pc = FakePlayerCharacter('crysania')
+    battle_map.place((1, 1), pc)
+    manager.controllers = [{'entity_uid': 'Crysania', 'controllers': ['crysania']}]
+
+    from webapp.blueprints.helpers import pvp
+
+    monkeypatch.setattr(pvp, 'ensure_character_entity_loaded', lambda _uid: pc)
+
+    spawned = registry.ensure_user_entities_spawned('crysania')
+
+    assert spawned == []
+    assert list(battle_map.entities) == [pc]
+    assert manager.deferred_players == {}
+
+
+def test_spawn_player_for_user_dedupes_deferred_character_aliases(monkeypatch):
+    """Controller aliases retain ownership but produce only one PC token."""
+    manager = FakeManager()
+    registry = GameEntityRegistry(manager)
+    battle_map = manager.maps['town_market']
+    entities = [FakePlayerCharacter(uid) for uid in ('crysania', 'Crysania', 'high_elf_mage')]
+    manager.controllers = [
+        {'entity_uid': uid, 'controllers': ['crysania']}
+        for uid in ('crysania', 'Crysania', 'high_elf_mage')
+    ]
+    for uid, entity, position in zip(
+        ('crysania', 'Crysania', 'high_elf_mage'), entities, ([0, 1], [0, 0], [0, 2]),
+    ):
+        manager.deferred_players[uid] = {
+            'entity': entity,
+            'map_name': 'town_market',
+            'position': list(position),
+        }
+
+    from webapp.blueprints.helpers import pvp
+
+    monkeypatch.setattr(pvp, 'get_current_game', lambda: manager)
+    monkeypatch.setattr(pvp, 'get_game_session', lambda: SimpleNamespace())
+    monkeypatch.setattr(pvp, 'get_index_data', lambda: {
+        'selectable_characters': [{
+            'name': 'crysania',
+            'sheet': 'characters/high_elf_mage.yml',
+        }],
+    })
+
+    spawned = registry.spawn_player_for_user('crysania')
+
+    assert spawned == [entities[0]]
+    assert list(battle_map.entities) == [entities[0]]
+    assert manager.deferred_players == {}

@@ -61,6 +61,22 @@ def test_reselect_adopts_existing_sheet_stem_entity(monkeypatch):
     assert game.deferred_players == {}  # no duplicate spawn was queued
 
 
+def test_controller_aliases_adopt_existing_canonical_entity(monkeypatch):
+    """Name case variants and sheet-stem controller aliases share one PC."""
+    played = SimpleNamespace(entity_uid='crysania', name='Crysania')
+    game = FakeGame({'crysania': played})
+    _patch_pvp_runtime(
+        monkeypatch,
+        game,
+        {'selectable_characters': [CRYSANIA_SELECTABLE]},
+    )
+
+    for alias in ('Crysania', 'high_elf_mage'):
+        assert pvp_module.character_alias_key(alias) == 'crysania'
+        assert pvp_module.ensure_character_entity_loaded(alias) is played
+        assert game.deferred_players == {}
+
+
 def test_reselect_still_falls_back_when_sheet_entity_missing(monkeypatch):
     """Without an existing sheet-stem entity, materialize continues normally."""
     game = FakeGame({})

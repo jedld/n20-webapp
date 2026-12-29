@@ -200,6 +200,14 @@ class GameEntityRegistry:
                     state['warned'] = True
                 continue
 
+            # ensure_character_entity_loaded may adopt an existing entity for a
+            # name/sheet-stem controller alias.  If that entity is already on a
+            # map, don't defer and place it again under the alias; doing so can
+            # leave multiple token cells for the same PC.
+            if self.get_map_for_entity(entity) is not None:
+                materialize_state.pop(state_key, None)
+                continue
+
             materialize_state.pop(state_key, None)
 
             if entity_uid not in self.manager.deferred_players:
@@ -227,28 +235,24 @@ class GameEntityRegistry:
         return spawned
 
     def spawn_player_for_user(self, username):
+        from webapp.blueprints.helpers.pvp import spawn_deferred_entity
+
         spawned = []
         for controller in self.manager.controllers:
             if username not in controller['controllers']:
                 continue
-            entity_uid = str(controller['entity_uid'])
-            deferred = self.manager.deferred_players.get(entity_uid)
-            if deferred is None:
+            entity_uid = str(controller.get('entity_uid') or '')
+            if not entity_uid or entity_uid not in self.manager.deferred_players:
                 continue
-            entity = deferred['entity']
-            map_name = deferred['map_name']
-            position = deferred['position']
-            target_map = self.manager.maps.get(map_name)
-            if target_map is None:
+            try:
+                entity = spawn_deferred_entity(entity_uid)
+            except Exception:
+                self.manager.logger.exception(
+                    f"Failed to spawn deferred character {entity_uid} for user {username}"
+                )
                 continue
-            pos_x, pos_y = position
-            if not target_map.placeable(entity, pos_x, pos_y):
-                pos_x, pos_y = target_map.find_empty_placeable_position(entity, pos_x, pos_y)
-                self.manager.logger.info(f"Original position {position} occupied, using {pos_x},{pos_y} for {entity_uid}")
-            target_map.place((pos_x, pos_y), entity)
-            del self.manager.deferred_players[entity_uid]
-            spawned.append(entity)
-            self.manager.logger.info(f"Spawned {entity_uid} at ({pos_x},{pos_y}) on map {map_name} for user {username}")
+            if entity is not None and all(entity is not placed for placed in spawned):
+                spawned.append(entity)
         return spawned
 
     def get_pov_entity_for_user(self, username):

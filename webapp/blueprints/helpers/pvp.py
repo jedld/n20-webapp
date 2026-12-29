@@ -68,6 +68,15 @@ def selectable_character_entry(character_name):
     return None
 
 
+def character_alias_key(character_name):
+    """Return the canonical selectable-character key for a name/UID alias."""
+    try:
+        selectable = selectable_character_entry(character_name) or {}
+    except Exception:
+        selectable = {}
+    return str(selectable.get('name') or character_name or '').strip().lower()
+
+
 def pvp_team_config():
     config = get_index_data().get('pvp_teams') or {}
     if config.get('enabled'):
@@ -139,6 +148,21 @@ def ensure_character_entity_loaded(character_name):
     # Fallback: use selectable_characters config (sheet + overrides) to load the
     # PC and place it at the next free player_spawn_point on a configured map.
     selectable = selectable_character_entry(character_name) or {}
+
+    # A selectable character can be referenced by its display name, a case
+    # variant, or its sheet stem (for example crysania/Crysania/high_elf_mage).
+    # Those are aliases for one PC, not three characters. If the canonical
+    # entity is already loaded, adopt it instead of allocating another spawn
+    # slot and token. Controller aliases remain useful for action-bar ownership.
+    canonical_name = str(selectable.get('name') or '').strip()
+    if canonical_name and canonical_name != str(character_name):
+        existing = current_game.get_entity_by_uid(canonical_name)
+        if existing is not None:
+            logger.info(
+                f"Adopting existing {canonical_name} entity for alias {character_name}"
+            )
+            return existing
+
     sheet = selectable.get('sheet')
     if not sheet:
         return None
@@ -401,6 +425,30 @@ def spawn_deferred_entity(entity_uid):
     if deferred is None:
         return current_game.get_entity_by_uid(entity_uid)
 
+    # Controller entries may contain display-name, case, and sheet-stem aliases
+    # for one selectable PC.  Keep those entries for ownership, but place only
+    # the canonical deferred entity (and remove the other alias entries).
+    character_key = character_alias_key(entity_uid) or entity_uid.lower()
+    alias_uids = []
+    for other_uid in list(current_game.deferred_players):
+        other_uid = str(other_uid)
+        if other_uid == entity_uid:
+            continue
+        other_key = character_alias_key(other_uid) or other_uid.lower()
+        if other_key == character_key:
+            alias_uids.append(other_uid)
+
+    if alias_uids:
+        candidates = [entity_uid, *alias_uids]
+        preferred = next((uid for uid in candidates if uid == character_key), None)
+        if preferred is None:
+            preferred = next(
+                (uid for uid in candidates if uid.lower() == character_key),
+                entity_uid,
+            )
+        if preferred != entity_uid:
+            return spawn_deferred_entity(preferred)
+
     entity = deferred['entity']
     map_name = deferred['map_name']
     position = list(deferred.get('position') or [0, 0])
@@ -414,7 +462,14 @@ def spawn_deferred_entity(entity_uid):
         logger.info(f"Original position {position} occupied, using {pos_x},{pos_y} for autofilled entity {entity_uid}")
 
     target_map.place((pos_x, pos_y), entity)
-    del current_game.deferred_players[entity_uid]
+    for alias_uid in alias_uids:
+        alias_deferred = current_game.deferred_players.get(alias_uid) or {}
+        alias_map = current_game.maps.get(alias_deferred.get('map_name'))
+        release_slot = getattr(alias_map, 'release_player_spawn_point', None)
+        if callable(release_slot):
+            release_slot(alias_uid)
+        current_game.deferred_players.pop(alias_uid, None)
+    current_game.deferred_players.pop(entity_uid, None)
     logger.info(f"Spawned autofilled entity {entity_uid} at ({pos_x},{pos_y}) on map {map_name}")
     return entity
 
